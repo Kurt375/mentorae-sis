@@ -2072,14 +2072,18 @@ document.addEventListener('DOMContentLoaded', async () => {
                 let recHtml = '<div class="d-flex flex-column gap-2 mb-2">';
                 paths.forEach((p, idx) => {
                     const icon = idx === 0 ? 'bi-bullseye' : (idx === 1 ? 'bi-journal-check' : 'bi-lightbulb-fill');
+                    const text = typeof p === 'string' ? p : (p.action || p.description || '');
+                    const title = (typeof p === 'object' && p.focusArea) 
+                        ? p.focusArea 
+                        : (idx === 0 ? (mlData.focusArea ? `Priority Focus: ${mlData.focusArea}` : 'Priority Action') : (idx === 1 ? 'Recommended Intervention' : 'Suggested Strategy'));
                     recHtml += `
                         <div class="prescriptive-action-card p-3 rounded-3 shadow-2xs d-flex align-items-start gap-2.5">
                             <div class="bg-success-subtle text-success p-1.5 rounded-circle flex-shrink-0 mt-0.5">
                                 <i class="bi ${icon} fs-6"></i>
                             </div>
                             <div class="micro-text text-dark flex-grow-1">
-                                <strong class="d-block text-dark mb-0.5">${escapeHtml(p.focusArea || 'Priority Action')}</strong>
-                                <span class="text-secondary">${escapeHtml(p.action || p.description || '')}</span>
+                                <strong class="d-block text-dark mb-0.5">${escapeHtml(title)}</strong>
+                                <span class="text-secondary">${escapeHtml(text)}</span>
                             </div>
                         </div>
                     `;
