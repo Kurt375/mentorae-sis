@@ -120,7 +120,9 @@ document.addEventListener('DOMContentLoaded', () => {
         currentSubject = allSubjects.find(s => s.name && s.name.trim().toLowerCase() === subjectName.toLowerCase());
         if (currentSubject) {
             const list = source === 'recommendation' ? (currentSubject.recommendations || []) : (currentSubject.topics || []);
-            currentTopic = list.find(t => t.title && t.title.trim().toLowerCase() === topicName.toLowerCase());
+            currentTopic = topicName 
+                ? list.find(t => t.title && t.title.trim().toLowerCase() === topicName.toLowerCase())
+                : (list.find(t => Array.isArray(t.quiz) && t.quiz.length > 0) || list[0]);
         }
 
         // Always attempt live fetch if token is available OR if currentTopic has no questions
@@ -130,11 +132,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 const data = await authedFetch(`/api/content/topics?subjectName=${encodeURIComponent(subjectName)}`, token);
                 if (data && data.success) {
                     const list = source === 'recommendation' ? (data.recommendations || []) : (data.topics || []);
-                    const matchedTopic = list.find(t => t.title && t.title.trim().toLowerCase() === topicName.toLowerCase()) ||
-                                         (data.topics || []).find(t => t.title && t.title.trim().toLowerCase() === topicName.toLowerCase()) ||
-                                         (data.recommendations || []).find(t => t.title && t.title.trim().toLowerCase() === topicName.toLowerCase());
+                    const allAvailable = [...(data.topics || []), ...(data.recommendations || [])];
+                    const matchedTopic = topicName
+                        ? (list.find(t => t.title && t.title.trim().toLowerCase() === topicName.toLowerCase()) ||
+                           allAvailable.find(t => t.title && t.title.trim().toLowerCase() === topicName.toLowerCase()))
+                        : (allAvailable.find(t => Array.isArray(t.quiz) && t.quiz.length > 0) || allAvailable[0]);
+
                     if (matchedTopic) {
                         currentTopic = matchedTopic;
+                        currentTopicName = matchedTopic.title;
                         if (!currentSubject) {
                             currentSubject = { name: subjectName, topics: data.topics || [], recommendations: data.recommendations || [] };
                             allSubjects.push(currentSubject);
@@ -209,15 +215,27 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function displayQuestion(index) {
         if (questions.length === 0) {
+            const displaySubj = currentSubject?.name || currentSubjectName || 'this subject';
+            const displayTop = currentTopic?.title || currentTopicName;
             quizContainer.innerHTML = `
-                <div class="card shadow-sm border-0 text-center p-5">
+                <div class="card shadow-sm border-0 text-center p-5 rounded-4">
                     <div class="card-body">
-                        <i class="bi bi-question-circle text-muted fs-1 mb-3 d-block"></i>
-                        <h4 class="h5 fw-bold text-dark">No Questions Available</h4>
-                        <p class="text-muted mb-4">There are no practice questions attached to this topic yet.</p>
-                        <button class="btn btn-outline-secondary px-4 py-2 rounded-pill" onclick="window.history.back(); return false;">
-                            <i class="bi bi-arrow-left me-1"></i> Go Back
-                        </button>
+                        <i class="bi bi-journal-x text-muted fs-1 mb-3 d-block"></i>
+                        <h4 class="h5 fw-bold text-dark">No Practice Questions Available Yet</h4>
+                        <p class="text-muted mb-4">
+                            ${displayTop 
+                                ? `There are no practice questions attached to <strong>${escapeHtml(displayTop)}</strong> yet.` 
+                                : `Your teacher has not uploaded practice quiz questions for <strong>${escapeHtml(displaySubj)}</strong> yet.`}
+                            <br>You can review the subject lessons, modules, and notes instead.
+                        </p>
+                        <div class="d-flex justify-content-center gap-2 flex-wrap">
+                            <a href="subject_detail_student.html?subject=${encodeURIComponent(displaySubj)}" class="btn btn-success px-4 py-2 rounded-pill text-white text-decoration-none">
+                                <i class="bi bi-journal-text me-1"></i> Review Subject Lessons
+                            </a>
+                            <button class="btn btn-outline-secondary px-4 py-2 rounded-pill" onclick="window.history.back(); return false;">
+                                <i class="bi bi-arrow-left me-1"></i> Go Back
+                            </button>
+                        </div>
                     </div>
                 </div>
             `;
