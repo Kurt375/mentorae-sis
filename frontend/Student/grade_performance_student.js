@@ -690,9 +690,61 @@ document.addEventListener('DOMContentLoaded', async () => {
         const wwMax = g.ww_weight || 20;
         const ptMax = g.pt_weight || 50;
         const qaMax = g.qa_weight || 30;
-        const qPct = g.quizPct != null ? Math.min(100, Math.max(0, Number(g.quizPct))) : (g.quiz_score != null && !isNaN(Number(g.quiz_score)) ? Math.min(100, Math.max(0, Math.round((Number(g.quiz_score) / wwMax) * 100))) : null);
-        const aPct = g.activityPct != null ? Math.min(100, Math.max(0, Number(g.activityPct))) : (g.activity_score != null && !isNaN(Number(g.activity_score)) ? Math.min(100, Math.max(0, Math.round((Number(g.activity_score) / ptMax) * 100))) : null);
-        const ePct = g.examPct != null ? Math.min(100, Math.max(0, Number(g.examPct))) : (g.exam_score != null && !isNaN(Number(g.exam_score)) ? Math.min(100, Math.max(0, Math.round((Number(g.exam_score) / qaMax) * 100))) : null);
+
+        let qPct = g.quizPct != null ? Math.min(100, Math.max(0, Number(g.quizPct))) : null;
+        if (qPct === null && g.quiz_score != null && !isNaN(Number(g.quiz_score))) {
+            qPct = Math.min(100, Math.max(0, Math.round((Number(g.quiz_score) / wwMax) * 100)));
+        }
+
+        let aPct = g.activityPct != null ? Math.min(100, Math.max(0, Number(g.activityPct))) : null;
+        if (aPct === null && g.activity_score != null && !isNaN(Number(g.activity_score))) {
+            aPct = Math.min(100, Math.max(0, Math.round((Number(g.activity_score) / ptMax) * 100)));
+        }
+
+        let ePct = g.examPct != null ? Math.min(100, Math.max(0, Number(g.examPct))) : null;
+        if (ePct === null && g.exam_score != null && !isNaN(Number(g.exam_score))) {
+            ePct = Math.min(100, Math.max(0, Math.round((Number(g.exam_score) / qaMax) * 100)));
+        }
+
+        let raw = g.raw_scores || g.rawScores;
+        if (typeof raw === 'string') {
+            try { raw = JSON.parse(raw); } catch (e) { raw = null; }
+        }
+        if (raw && raw.scores) {
+            if (qPct === null && Array.isArray(raw.wwCols) && Array.isArray(raw.scores.ww)) {
+                let e = 0, p = 0;
+                raw.wwCols.forEach((c, i) => {
+                    const v = raw.scores.ww[i];
+                    if (v !== '' && v !== null && v !== undefined && v !== 'E' && v !== 'EX' && !isNaN(v)) {
+                        e += Number(v);
+                        p += (Number(c.max) || 20);
+                    }
+                });
+                if (p > 0) qPct = Math.min(100, Math.max(0, Math.round((e / p) * 100)));
+            }
+            if (aPct === null && Array.isArray(raw.ptCols) && Array.isArray(raw.scores.pt)) {
+                let e = 0, p = 0;
+                raw.ptCols.forEach((c, i) => {
+                    const v = raw.scores.pt[i];
+                    if (v !== '' && v !== null && v !== undefined && v !== 'E' && v !== 'EX' && !isNaN(v)) {
+                        e += Number(v);
+                        p += (Number(c.max) || 50);
+                    }
+                });
+                if (p > 0) aPct = Math.min(100, Math.max(0, Math.round((e / p) * 100)));
+            }
+            if (ePct === null && Array.isArray(raw.qaCols) && Array.isArray(raw.scores.qa)) {
+                let e = 0, p = 0;
+                raw.qaCols.forEach((c, i) => {
+                    const v = raw.scores.qa[i];
+                    if (v !== '' && v !== null && v !== undefined && v !== 'E' && v !== 'EX' && !isNaN(v)) {
+                        e += Number(v);
+                        p += (Number(c.max) || (i === 2 ? 50 : 25));
+                    }
+                });
+                if (p > 0) ePct = Math.min(100, Math.max(0, Math.round((e / p) * 100)));
+            }
+        }
 
         subjectChartsCache[chartKey] = new Chart(ctx, {
             type: 'bar',

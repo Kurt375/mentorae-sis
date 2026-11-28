@@ -393,11 +393,11 @@ async function saveGrade(req, res) {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE 
          section_id = VALUES(section_id),
-         quiz_score = VALUES(quiz_score),
-         activity_score = VALUES(activity_score),
-         exam_score = VALUES(exam_score),
-         average = VALUES(average),
-         raw_scores = VALUES(raw_scores),
+         quiz_score = COALESCE(VALUES(quiz_score), grades.quiz_score),
+         activity_score = COALESCE(VALUES(activity_score), grades.activity_score),
+         exam_score = COALESCE(VALUES(exam_score), grades.exam_score),
+         average = COALESCE(VALUES(average), grades.average),
+         raw_scores = COALESCE(VALUES(raw_scores), grades.raw_scores),
          recorded_by = VALUES(recorded_by)`,
       [studentId, subjectId, sectionId, canonicalTerm, savedWw, savedPt, savedQa, finalStoredAverage, rawScoresJson, req.user.id]
     );

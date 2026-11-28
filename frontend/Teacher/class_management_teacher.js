@@ -3008,6 +3008,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                     wwScores,
                     ptScores,
                     qaScores,
+                    originalQuiz: s.quiz_score !== null && s.quiz_score !== undefined ? s.quiz_score : null,
+                    originalActivity: s.activity_score !== null && s.activity_score !== undefined ? s.activity_score : null,
+                    originalExam: s.exam_score !== null && s.exam_score !== undefined ? s.exam_score : null,
                     gwa: s.gwa !== undefined && s.gwa !== null ? Number(s.gwa) : null,
                     termGwa: s.termGwa !== undefined && s.termGwa !== null ? Number(s.termGwa) : null,
                     overallGwa: s.overallGwa !== undefined && s.overallGwa !== null ? Number(s.overallGwa) : null,
@@ -3369,9 +3372,15 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (!hasScore) continue;
 
-            const quiz = (st.wwWs !== '' && st.wwWs !== undefined) ? Number(st.wwWs) : null;
-            const activity = (st.ptWs !== '' && st.ptWs !== undefined) ? Number(st.ptWs) : null;
-            const exam = (st.qaWs !== '' && st.qaWs !== undefined) ? Number(st.qaWs) : null;
+            const quiz = (st.wwWs !== '' && st.wwWs !== undefined && st.wwWs !== null) 
+                ? Number(st.wwWs) 
+                : (st.originalQuiz !== undefined && st.originalQuiz !== null ? Number(st.originalQuiz) : null);
+            const activity = (st.ptWs !== '' && st.ptWs !== undefined && st.ptWs !== null) 
+                ? Number(st.ptWs) 
+                : (st.originalActivity !== undefined && st.originalActivity !== null ? Number(st.originalActivity) : null);
+            const exam = (st.qaWs !== '' && st.qaWs !== undefined && st.qaWs !== null) 
+                ? Number(st.qaWs) 
+                : (st.originalExam !== undefined && st.originalExam !== null ? Number(st.originalExam) : null);
             const transmuted = st.transmuted !== '—' && !isNaN(Number(st.transmuted)) ? Number(st.transmuted) : null;
 
             gradesToSave.push({
