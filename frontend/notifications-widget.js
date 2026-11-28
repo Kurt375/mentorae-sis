@@ -181,20 +181,20 @@ function initNotificationBell(buttonId, token, explicitRole = null) {
 
                     <div class="p-3 bg-light border-bottom">
                         <div class="row g-2 align-items-center">
-                            <div class="col-12 col-md-7">
-                                <div class="nav nav-pills nav-fill bg-white p-1 rounded-pill border shadow-2xs" id="modalNotifTabs" role="tablist">
-                                    <button class="nav-link active py-1 px-3 rounded-pill micro-text fw-bold text-dark" data-filter="all" type="button">All (<span id="modalTabCountAll">0</span>)</button>
-                                    <button class="nav-link py-1 px-3 rounded-pill micro-text fw-semibold text-secondary" data-filter="attendance" type="button">Attendance (<span id="modalTabCountAttendance">0</span>)</button>
-                                    <button class="nav-link py-1 px-3 rounded-pill micro-text fw-semibold text-secondary" data-filter="announcement" type="button">Announcements (<span id="modalTabCountAnnouncements">0</span>)</button>
-                                    <button class="nav-link py-1 px-3 rounded-pill micro-text fw-semibold text-secondary" data-filter="other" id="modalTabOther" type="button">Other (<span id="modalTabCountOther">0</span>)</button>
-                                </div>
-                            </div>
                             <div class="col-12 col-md-5">
                                 <div class="input-group input-group-sm shadow-2xs rounded-pill">
                                     <span class="input-group-text bg-white border-end-0 text-muted rounded-start-pill ps-3">
                                         <i class="bi bi-search"></i>
                                     </span>
                                     <input type="text" class="form-control form-control-sm bg-white border-start-0 rounded-end-pill pe-3" id="modalNotifSearchInput" placeholder="Search notifications...">
+                                </div>
+                            </div>
+                            <div class="col-12 col-md-7">
+                                <div class="nav nav-pills nav-fill bg-white p-1 rounded-pill border shadow-2xs" id="modalNotifTabs" role="tablist">
+                                    <button class="nav-link active py-1 px-3 rounded-pill micro-text fw-bold text-dark" data-filter="all" type="button">All (<span id="modalTabCountAll">0</span>)</button>
+                                    <button class="nav-link py-1 px-3 rounded-pill micro-text fw-semibold text-secondary" data-filter="attendance" type="button">Attendance (<span id="modalTabCountAttendance">0</span>)</button>
+                                    <button class="nav-link py-1 px-3 rounded-pill micro-text fw-semibold text-secondary" data-filter="announcement" type="button">Announcements (<span id="modalTabCountAnnouncements">0</span>)</button>
+                                    <button class="nav-link py-1 px-3 rounded-pill micro-text fw-semibold text-secondary" data-filter="other" id="modalTabOther" type="button">Other (<span id="modalTabCountOther">0</span>)</button>
                                 </div>
                             </div>
                         </div>
