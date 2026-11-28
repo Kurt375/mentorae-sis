@@ -1679,7 +1679,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             alertBorder = '#fde68a';
         } else {
             status = 'unfeasible';
-            label = 'Requires Additional Tasks';
+            label = 'Achievable with Upcoming Tasks';
             badgeClass = 'bg-warning-subtle text-dark border border-warning-subtle';
             iconClass = 'bi-lightning-charge-fill text-warning';
             alertBg = '#fffbeb';
@@ -1690,7 +1690,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (status === 'secured') {
             summary = `Goal reached! Recorded score (${lockedPoints.toFixed(1)} pts) already meets target ${target}.`;
         } else if (status === 'unfeasible') {
-            summary = `Target ${target} requires more than the Exam alone (max ${maxPossible}%). Since the term is active, ask your child's teacher about additional or remedial Performance Tasks/activities to reach this goal.`;
+            summary = `Target ${target} is achievable with upcoming class activities! While currently recorded items alone cap the exam at ${maxPossible}%, this term is still in progress with more Written Works and Performance Tasks ahead. Consistent performance on upcoming class tasks will help your child reach this goal.`;
         } else {
             summary = `Need ${neededScorePct}% score (${neededPoints.toFixed(1)} / ${unrecordedWeight} pts) on ${remainingName}.`;
         }
@@ -1900,7 +1900,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (feas.isFullyGraded) {
                 goalFeasibilityDesc.innerHTML = `All components for <strong>${escapeHtml(term)}</strong> have been submitted and officially confirmed by the teacher. Final grade: <strong>${feas.finalAvg}%</strong>.`;
             } else if (feas.status === 'unfeasible') {
-                goalFeasibilityDesc.innerHTML = `With current recorded scores (<strong>${feas.lockedPoints.toFixed(1)}</strong> locked pts), a perfect 100% on the Quarterly Exam alone reaches <strong>${feas.maxPossible}%</strong>.<br><br><span class="d-inline-flex align-items-center gap-1.5 text-warning-emphasis fw-bold"><i class="bi bi-info-circle-fill"></i> Term In Progress:</span> Your child's teacher can still encode additional activities or remedial tasks before finalization. <strong>Use the simulation sliders below</strong> to test what Performance Task or Written Works score is needed to reach <strong>${feas.target}%</strong>!`;
+                goalFeasibilityDesc.innerHTML = `With currently recorded scores (<strong>${feas.lockedPoints.toFixed(1)}</strong> locked pts), the Quarterly Exam alone reaches up to <strong>${feas.maxPossible}%</strong>.<br><br><span class="d-inline-flex align-items-center gap-1.5 text-success fw-bold"><i class="bi bi-clock-history"></i> Term In Progress:</span> Regular Written Works and Performance Tasks are still ongoing. <strong>Use the simulation sliders below</strong> to see what scores on upcoming class activities will raise your child's grade to <strong>${feas.target}%</strong>!`;
             } else if (feas.status === 'secured') {
                 goalFeasibilityDesc.innerHTML = `Your child's current recorded score of <strong>${feas.lockedPoints.toFixed(1)}</strong> points already meets the goal of <strong>${feas.target}</strong>. Excellent progress!`;
             } else {
