@@ -340,7 +340,8 @@
                 div.innerHTML = `
                     <div class="d-flex justify-content-between align-items-start mb-2 flex-wrap gap-2">
                         <h5 class="fw-bold m-0 text-dark">${escapeHtml(a.title)}</h5>
-                        <div class="d-flex align-items-center gap-1">
+                        <div class="d-flex align-items-center gap-1 flex-wrap">
+                            ${a.is_suspension ? '<span class="badge bg-danger-subtle text-danger border border-danger-subtle micro-text fw-bold"><i class="bi bi-calendar-x-fill me-1"></i>No Classes / Suspension</span>' : ''}
                             <span class="announce-type type-${a.type}">${escapeHtml(a.type)}</span>
                             <span class="badge bg-light text-secondary border micro-text">${a.audience === 'all' ? 'All Users' : (a.audience ? a.audience.charAt(0).toUpperCase() + a.audience.slice(1) : 'All Users')}</span>
                         </div>

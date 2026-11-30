@@ -242,7 +242,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div class="flex-grow-1">
                         <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
                             <h5 class="fw-bold m-0 text-dark">${escapeHtml(a.title)}</h5>
-                            <div class="d-flex align-items-center gap-1">
+                            <div class="d-flex align-items-center gap-1 flex-wrap">
+                                ${a.is_suspension ? '<span class="badge bg-danger-subtle text-danger border border-danger-subtle micro-text fw-bold"><i class="bi bi-calendar-x-fill me-1"></i>No Classes / Suspension</span>' : ''}
                                 <span class="badge ${typeClass[a.type] || 'bg-primary-subtle text-primary'}">${escapeHtml(a.type)}</span>
                                 <span class="badge bg-light text-secondary border micro-text">${a.audience === 'all' ? 'All Users' : (a.audience ? a.audience.charAt(0).toUpperCase() + a.audience.slice(1) : 'All Users')}</span>
                             </div>
@@ -331,6 +332,26 @@ document.addEventListener('DOMContentLoaded', () => {
         btnAnnouncementResetFilters.addEventListener('click', resetAnnouncementFilters);
     }
 
+    // Auto-detect suspension keywords in Announcement compose form
+    const formTitleInput = document.getElementById('inputEvent');
+    const formDescInput = document.getElementById('inputDesc');
+    const formSuspensionToggle = document.getElementById('checkSuspension');
+    const SUSPENSION_REGEX = /\b(no\s+class(es)?|class(es)?\s+(are\s+)?suspended|class(es)?\s+suspension|suspension\s+of\s+class(es)?|suspend(ed)?\s+class(es)?|walang\s+pasok|school\s+closed|holiday|typhoon|signal\s+no|extreme\s+heat|heat\s+index|emergency\s+suspension)\b/i;
+
+    function checkAndAutoToggleSuspension() {
+        if (!formSuspensionToggle || formSuspensionToggle.dataset.userOverridden === 'true') return;
+        const text = `${formTitleInput ? formTitleInput.value : ''} ${formDescInput ? formDescInput.value : ''}`;
+        formSuspensionToggle.checked = SUSPENSION_REGEX.test(text);
+    }
+
+    if (formTitleInput) formTitleInput.addEventListener('input', checkAndAutoToggleSuspension);
+    if (formDescInput) formDescInput.addEventListener('input', checkAndAutoToggleSuspension);
+    if (formSuspensionToggle) {
+        formSuspensionToggle.addEventListener('change', () => {
+            formSuspensionToggle.dataset.userOverridden = 'true';
+        });
+    }
+
     let isPostingAnnouncement = false;
     announcementForm.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -339,10 +360,12 @@ document.addEventListener('DOMContentLoaded', () => {
         const titleEl = document.getElementById('inputEvent');
         const dateEl = document.getElementById('inputDate');
         const descEl = document.getElementById('inputDesc');
+        const checkSuspension = document.getElementById('checkSuspension');
         const title = titleEl ? titleEl.value.trim() : '';
         const eventDate = dateEl ? dateEl.value : '';
         const description = descEl ? descEl.value.trim() : '';
         const audience = document.getElementById('inputAudience') ? document.getElementById('inputAudience').value : 'all';
+        const isSuspension = checkSuspension ? checkSuspension.checked : false;
 
         if (titleEl) clearInlineWarning(titleEl);
         if (dateEl) clearInlineWarning(dateEl);
@@ -380,7 +403,7 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             const data = await authedFetch('/api/announcements', token, {
                 method: 'POST',
-                body: JSON.stringify({ title, eventDate, description, audience }),
+                body: JSON.stringify({ title, eventDate, description, audience, isSuspension }),
             });
 
             if (!data.success) {

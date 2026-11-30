@@ -1,8 +1,10 @@
 const pool = require('../config/db');
 const { sendAnnouncementEmail, isDeliverableEmail } = require('../utils/mailer');
 const { notifyMany } = require('../utils/notifications');
+const { detectSuspensionIntent, syncAnnouncementSuspension, cleanupSuspensionAbsences } = require('../utils/holidayUtils');
 
-function classifyType(title) {
+function classifyType(title, isSuspension = false) {
+  if (isSuspension) return 'event';
   const lower = title.toLowerCase();
   if (lower.includes('exam') || lower.includes('science') || lower.includes('academic')) return 'academic';
   if (lower.includes('seminar') || lower.includes('workshop')) return 'seminar';
@@ -12,7 +14,7 @@ function classifyType(title) {
 /** GET /api/announcements — feed visible to the caller's role, most recent first */
 async function listAnnouncements(req, res) {
   try {
-    let query = `SELECT id, title, description, event_date, type, audience, created_by, created_at
+    let query = `SELECT id, title, description, event_date, type, audience, is_suspension, created_by, created_at
                  FROM announcements `;
     const params = [];
     if (req.user.role !== 'admin') {
@@ -29,9 +31,9 @@ async function listAnnouncements(req, res) {
   }
 }
 
-/** POST /api/announcements  { title, description, eventDate, audience? } — admin only */
+/** POST /api/announcements  { title, description, eventDate, audience?, isSuspension? } — admin only */
 async function createAnnouncement(req, res) {
-  const { title, description, eventDate, audience } = req.body;
+  const { title, description, eventDate, audience, isSuspension } = req.body;
   if (!title || !description || !eventDate) {
     return res.status(400).json({ success: false, message: 'Title, description, and date are required.' });
   }
@@ -49,11 +51,34 @@ async function createAnnouncement(req, res) {
       return res.json({ success: true, message: 'Announcement posted (duplicate submission prevented).' });
     }
 
-    const type = classifyType(title);
-    await pool.query(
-      'INSERT INTO announcements (title, description, event_date, type, audience, created_by) VALUES (?, ?, ?, ?, ?, ?)',
-      [title, description, eventDate, type, audience || 'all', req.user.id]
+    // Determine if this is a class suspension / holiday
+    const isSuspensionDetected = isSuspension === true || (isSuspension !== false && detectSuspensionIntent(title, description));
+    const isSuspensionVal = isSuspensionDetected ? 1 : 0;
+    const type = classifyType(title, isSuspensionDetected);
+
+    const [insertResult] = await pool.query(
+      'INSERT INTO announcements (title, description, event_date, type, audience, is_suspension, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [title, description, eventDate, type, audience || 'all', isSuspensionVal, req.user.id]
     );
+    const announcementId = insertResult.insertId;
+
+    // Synchronize with school calendar if it's a suspension
+    let suspensionNotice = null;
+    if (isSuspensionVal === 1) {
+      const syncResult = await syncAnnouncementSuspension({
+        announcementId,
+        eventDate,
+        title,
+        description,
+        isSuspension: true,
+      });
+
+      // If suspension declared for today or a past date, clear false 'absent' marks immediately
+      const clearedCount = await cleanupSuspensionAbsences(eventDate);
+      suspensionNotice = clearedCount > 0
+        ? `Class suspension registered and ${clearedCount} automated 'absent' mark(s) cleared for ${eventDate}.`
+        : `Class suspension successfully registered for ${eventDate}.`;
+    }
 
     // Dispatch offline announcement emails and in-app notifications
     try {
@@ -106,7 +131,11 @@ async function createAnnouncement(req, res) {
       console.error('Announcement email dispatch error:', emailErr);
     }
 
-    return res.json({ success: true, message: 'Announcement posted.' });
+    return res.json({ 
+      success: true, 
+      message: suspensionNotice || 'Announcement posted.',
+      isSuspension: isSuspensionVal === 1,
+    });
   } catch (err) {
     console.error('createAnnouncement error:', err);
     return res.status(500).json({ success: false, message: 'Could not post announcement.' });
@@ -120,6 +149,9 @@ async function deleteBatch(req, res) {
     return res.status(400).json({ success: false, message: 'No announcements selected.' });
   }
   try {
+    // Delete associated school calendar suspension entries
+    await pool.query('DELETE FROM school_calendar WHERE announcement_id IN (?)', [ids]);
+    // Delete announcements
     await pool.query('DELETE FROM announcements WHERE id IN (?)', [ids]);
     return res.json({ success: true, message: `Deleted ${ids.length} announcement(s).` });
   } catch (err) {

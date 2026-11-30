@@ -19,6 +19,7 @@ const {
   isTimeWithinWindow,
   timeToMinutes,
 } = require('../utils/dateUtils');
+const { isHolidayOrSuspended } = require('../utils/holidayUtils');
 
 async function logActivity(studentId, description) {
   try {
@@ -71,6 +72,16 @@ async function scanAttendance(req, res) {
     return res.status(403).json({
       success: false,
       message: 'Attendance scanning is disabled on weekends (Saturday and Sunday).',
+    });
+  }
+
+  const todayDate = getManilaDate();
+  const holidayCheck = await isHolidayOrSuspended(todayDate);
+  if (holidayCheck.isNoClass) {
+    return res.status(403).json({
+      success: false,
+      isHoliday: true,
+      message: `School is closed today (${holidayCheck.reason}). Attendance scanning is disabled.`,
     });
   }
 
@@ -392,6 +403,18 @@ async function getConfirmationRoster(req, res) {
     }
 
     const today = getManilaDate();
+    const holidayCheck = await isHolidayOrSuspended(today);
+    if (holidayCheck.isNoClass) {
+      return res.json({
+        success: true,
+        roster: [],
+        isAdvisory: isAdviser,
+        isFirstPeriodTeacher: false,
+        allTimeOutsConfirmed: true,
+        isHoliday: true,
+        message: `Attendance is closed today (${holidayCheck.reason}).`,
+      });
+    }
     const [rows] = await pool.query(
       `SELECT u.id, u.id_number, u.first_name, u.middle_initial, u.last_name,
               st.code AS strandCode, sec.grade_level, sec.name AS sectionName,
@@ -852,6 +875,25 @@ async function getSectionDailyHistory(req, res) {
           excusedCount: 0,
           absentCount: 0,
           rate: 0,
+        },
+      });
+    }
+
+    const holidayCheck = await isHolidayOrSuspended(targetDate);
+    if (holidayCheck.isNoClass) {
+      return res.json({
+        success: true,
+        date: targetDate,
+        isHoliday: true,
+        message: `No school on this date (${holidayCheck.reason}).`,
+        records: [],
+        stats: {
+          totalStudents: 0,
+          presentCount: 0,
+          lateCount: 0,
+          excusedCount: 0,
+          absentCount: 0,
+          rate: 100,
         },
       });
     }

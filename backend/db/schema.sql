@@ -222,11 +222,31 @@ CREATE TABLE IF NOT EXISTS announcements (
   event_date  DATE NOT NULL,
   type        ENUM('event','academic','seminar') NOT NULL DEFAULT 'event',
   audience    ENUM('all','student','teacher','parent','admin') NOT NULL DEFAULT 'all',
+  is_suspension TINYINT(1) NOT NULL DEFAULT 0,
   created_by  INT NULL,
   created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
   INDEX idx_announcements_audience_date (audience, event_date),
   INDEX idx_announcements_created (created_at DESC)
+);
+
+-- ---------------------------------------------------------
+-- SCHOOL CALENDAR (Holidays, Breaks, & Class Suspensions)
+-- ---------------------------------------------------------
+CREATE TABLE IF NOT EXISTS school_calendar (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  calendar_date DATE NOT NULL,
+  title VARCHAR(150) NOT NULL,
+  type ENUM('regular_holiday', 'special_non_working', 'school_suspension', 'term_break') NOT NULL DEFAULT 'school_suspension',
+  description TEXT NULL,
+  announcement_id INT NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_calendar_date_title (calendar_date, title),
+  INDEX idx_calendar_date (calendar_date),
+  INDEX idx_calendar_active (is_active),
+  INDEX idx_calendar_announcement (announcement_id)
 );
 
 -- ---------------------------------------------------------

@@ -2,6 +2,7 @@ const pool = require('../config/db');
 const { getManilaDate, getManilaTime, getManilaDayOfWeek } = require('../utils/dateUtils');
 const { sendAttendanceEmail } = require('../utils/mailer');
 const { cleanupWeekendRecords } = require('../utils/cleanupWeekendRecords');
+const { isHolidayOrSuspended } = require('../utils/holidayUtils');
 
 let lastRunDate = null;
 let isJobRunning = false;
@@ -30,7 +31,14 @@ async function runSevenAmAttendanceJob(force = false) {
         return { skipped: true, reason: `Weekend (${dayOfWeek})` };
       }
 
-      // 2. Only run at or after 7:00 AM
+      // 2. Skip on declared holidays or school suspensions
+      const holidayCheck = await isHolidayOrSuspended(today);
+      if (holidayCheck.isNoClass) {
+        console.log(`[ATTENDANCE JOB] Skipping 7:00 AM check for ${today}: ${holidayCheck.reason}`);
+        return { skipped: true, reason: holidayCheck.reason, isHoliday: true };
+      }
+
+      // 3. Only run at or after 7:00 AM
       if (nowTime < '07:00:00') {
         return { skipped: true, reason: `Before 7:00 AM (${nowTime})` };
       }

@@ -71,6 +71,15 @@
                             <label for="inputDesc" class="form-label text-dark fw-semibold text-sm">Brief Description</label>
                             <textarea class="form-control custom-textarea" id="inputDesc" rows="2" placeholder="E.g., 1st Quarter Assessment Schedule" required></textarea>
                         </div>
+                        <div class="col-12">
+                            <div class="form-check form-switch p-2.5 bg-light rounded-3 border d-flex align-items-center gap-2">
+                                <input class="form-check-input ms-1 mt-0 flex-shrink-0" type="checkbox" id="checkSuspension" role="switch">
+                                <label class="form-check-label text-dark fw-semibold small mb-0 cursor-pointer" for="checkSuspension">
+                                    <i class="bi bi-calendar-x-fill text-danger me-1"></i> Declare as No Classes / Class Suspension
+                                    <span class="text-muted fw-normal d-block d-sm-inline ms-sm-1">(Auto-suspends attendance tracking &amp; skips absent marks on this date)</span>
+                                </label>
+                            </div>
+                        </div>
                         <div class="col-12 d-flex justify-content-end">
                             <button type="submit" class="btn btn-create-announcement d-flex align-items-center gap-2 px-4 py-2 fw-semibold">
                                 <i class="bi bi-plus-lg"></i> Create
