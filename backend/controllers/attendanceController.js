@@ -235,6 +235,14 @@ async function checkSessionLock(teacherId, sectionId, subjectId) {
   const [[sec]] = await pool.query('SELECT adviser_id, co_adviser_id FROM sections WHERE id = ?', [sectionId]);
   const isAdviser = Boolean(sec && (sec.adviser_id === teacherId || sec.co_adviser_id === teacherId));
 
+  // Find the first scheduled subject of the day for this section
+  const [firstSubRows] = await pool.query(
+    'SELECT teacher_id, start_time, end_time, subject_id FROM schedules WHERE section_id = ? AND day_of_week = ? ORDER BY start_time ASC LIMIT 1',
+    [sectionId, today]
+  );
+  const firstSub = firstSubRows[0] || null;
+  const isFirstPeriodTeacher = Boolean(firstSub && firstSub.teacher_id === teacherId);
+
   // Helper to format HH:MM:SS to 12-hour format (e.g. 8:30 AM)
   const formatTime12 = (t) => {
     if (!t) return '';
@@ -246,55 +254,73 @@ async function checkSessionLock(teacherId, sectionId, subjectId) {
     return `${h}:${m} ${ampm}`;
   };
 
-  // If this is the teacher's advisory class and no specific subject period was requested:
-  // Advisory attendance validation starts at 7:00 AM and ends when the first subject ends.
-  if (isAdviser && !subjectId) {
-
-    // Find the first scheduled subject of the day for this section
-    const [firstSubRows] = await pool.query(
-      'SELECT start_time, end_time FROM schedules WHERE section_id = ? AND day_of_week = ? ORDER BY start_time ASC LIMIT 1',
-      [sectionId, today]
-    );
-
-    // Use the first subject's end time, or 08:30:00 default if no schedule is registered for today
-    const firstSubEndTime = firstSubRows[0]?.end_time || '08:30:00';
+  // Morning Session Authority: Both the scheduled 1st Period Teacher of the day AND the Section Adviser
+  // have official morning roll-call authority for this section!
+  if ((isAdviser || isFirstPeriodTeacher) && !subjectId) {
+    const firstSubEndTime = firstSub?.end_time || '08:30:00';
+    const firstSubStartTime = firstSub?.start_time || '07:00:00';
     const formattedEnd = formatTime12(firstSubEndTime);
+    const morningOpeningTime = firstSubStartTime < '07:00:00' ? firstSubStartTime : '07:00:00';
 
-    if (nowStr < '07:00:00') {
+    if (nowStr < morningOpeningTime) {
       return {
         isAllowed: false,
-        reason: `Advisory attendance validation begins at 7:00 AM and closes when the first subject ends (${formattedEnd}).`,
+        reason: `Morning attendance validation begins at ${formatTime12(morningOpeningTime)} and closes when the first class ends (${formattedEnd}).`,
+        isFirstPeriodTeacher,
+        isAdviser,
       };
     }
 
-    if (nowStr > firstSubEndTime) {
-      // Allow if the teacher has an active subject period right now
-      const [schedRows] = await pool.query(
-        'SELECT * FROM schedules WHERE teacher_id = ? AND section_id = ? AND day_of_week = ? ORDER BY start_time',
-        [teacherId, sectionId, today]
-      );
-      const toMinutes = (t) => {
-        const [h, m] = t.split(':').map(Number);
-        return h * 60 + m;
-      };
-      const nowMin = toMinutes(nowStr);
-      const activeSchedule = schedRows.find(
-        (s) => nowMin >= toMinutes(s.start_time) - 5 && nowMin <= toMinutes(s.end_time) + 5
-      );
-
-      if (activeSchedule) {
-        return { isAllowed: true, reason: 'Subject Session Active. You can confirm attendance for this period.' };
-      }
-
+    if (nowStr <= firstSubEndTime) {
       return {
-        isAllowed: false,
-        reason: `Advisory attendance validation closed when the first subject ended at ${formattedEnd}.`,
+        isAllowed: true,
+        reason: isFirstPeriodTeacher
+          ? `1st Period Morning Session Active (${formatTime12(morningOpeningTime)} – ${formattedEnd}). You are the 1st period teacher for this section today and can confirm morning attendance.`
+          : `Advisory Session Active (${formatTime12(morningOpeningTime)} – ${formattedEnd}). You can validate your class daily attendance.`,
+        isFirstPeriodTeacher,
+        isAdviser,
+      };
+    }
+
+    // If it is after firstSubEndTime:
+    // Allow if the teacher has an active subject period right now
+    const [schedRows] = await pool.query(
+      'SELECT * FROM schedules WHERE teacher_id = ? AND section_id = ? AND day_of_week = ? ORDER BY start_time',
+      [teacherId, sectionId, today]
+    );
+    const toMinutes = (t) => {
+      const [h, m] = t.split(':').map(Number);
+      return h * 60 + m;
+    };
+    const nowMin = toMinutes(nowStr);
+    const activeSchedule = schedRows.find(
+      (s) => nowMin >= toMinutes(s.start_time) - 5 && nowMin <= toMinutes(s.end_time) + 5
+    );
+
+    if (activeSchedule) {
+      return { 
+        isAllowed: true, 
+        reason: 'Subject Session Active. You can confirm attendance for this period.',
+        isFirstPeriodTeacher,
+        isAdviser,
+      };
+    }
+
+    // Section adviser maintains homeroom supervisory access throughout the day
+    if (isAdviser) {
+      return {
+        isAllowed: true,
+        reason: `Advisory Class Supervision. As the section adviser, you can review and update attendance records.`,
+        isFirstPeriodTeacher,
+        isAdviser,
       };
     }
 
     return {
-      isAllowed: true,
-      reason: `Advisory Session Active (7:00 AM – ${formattedEnd}). You can validate your class daily attendance.`,
+      isAllowed: false,
+      reason: `1st period morning validation closed when class ended at ${formattedEnd}.`,
+      isFirstPeriodTeacher,
+      isAdviser,
     };
   }
 
