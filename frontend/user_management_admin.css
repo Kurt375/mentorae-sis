@@ -458,7 +458,7 @@
     min-inline-size: 0;
 }
 
-.user-context-filters > div {
+.user-context-filters>div {
     flex: 1 1 0;
     min-inline-size: 0;
 }
@@ -498,7 +498,7 @@
     align-items: end;
 }
 
-.manage-filter-grid > div {
+.manage-filter-grid>div {
     min-inline-size: 0;
 }
 
@@ -511,14 +511,10 @@
     text-overflow: ellipsis;
 }
 
-@container manage-filters (inline-size >= 700px) {
+@container manage-filters (inline-size >=700px) {
     .manage-filter-grid {
         grid-template-columns:
-            minmax(190px, 2.2fr)
-            minmax(115px, 1.2fr)
-            minmax(100px, 1fr)
-            minmax(120px, 1.3fr)
-            minmax(150px, 1.6fr);
+            minmax(190px, 2.2fr) minmax(115px, 1.2fr) minmax(100px, 1fr) minmax(120px, 1.3fr) minmax(150px, 1.6fr);
     }
 
     .manage-filter-search {
@@ -527,6 +523,7 @@
 }
 
 @media (pointer: coarse) {
+
     .user-toolbar-top .form-control,
     .user-toolbar-top .btn,
     .user-filter-bar .form-select,

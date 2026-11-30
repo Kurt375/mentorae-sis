@@ -57,7 +57,13 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
         try {
-            stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
+                });
+            } catch (e) {
+                stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+            }
             video.srcObject = stream;
             video.classList.remove('d-none');
             await video.play();
