@@ -2,6 +2,11 @@ const pool = require('../config/db');
 const bcrypt = require('bcrypt');
 const { teacherTeachesSection, teacherTeachesStudent, getAdviserIdForStudent, isTeacherAdviserOfStudent, teacherIsSectionAdviser } = require('../utils/authz');
 const { getManilaDate } = require('../utils/dateUtils');
+const {
+  ensurePromotionLogsTable,
+  getActiveSchoolYear,
+  computeStudentGradeSummaries,
+} = require('../utils/promotionLogs');
 
 /**
  * GET /api/classes/roster?sectionId=
@@ -26,7 +31,7 @@ async function getRosterOverview(req, res) {
     if (sectionId === 'all' || sectionId === 'ALL') {
       if (req.user.role === 'admin') {
         [rows] = await pool.query(
-          `SELECT u.id, u.id_number, u.first_name, u.middle_initial, u.last_name, u.profile_picture_url, sec.name AS sectionName,
+          `SELECT u.id, u.id_number, u.first_name, u.middle_initial, u.last_name, u.profile_picture_url, u.enrollment_status AS enrollmentStatus, sec.name AS sectionName,
                   ${gradeSubquery} AS grade,
                   (SELECT ROUND(100 * SUM(status IN ('present','late')) / COUNT(*)) FROM attendance_logs WHERE student_id = u.id) AS attendanceRate,
                   (SELECT status FROM attendance_logs WHERE student_id = u.id AND scan_date = ? ORDER BY id DESC LIMIT 1) AS todayStatus
@@ -38,7 +43,7 @@ async function getRosterOverview(req, res) {
         );
       } else {
         [rows] = await pool.query(
-          `SELECT DISTINCT u.id, u.id_number, u.first_name, u.middle_initial, u.last_name, u.profile_picture_url, sec.name AS sectionName,
+          `SELECT DISTINCT u.id, u.id_number, u.first_name, u.middle_initial, u.last_name, u.profile_picture_url, u.enrollment_status AS enrollmentStatus, sec.name AS sectionName,
                   ${gradeSubquery} AS grade,
                   (SELECT ROUND(100 * SUM(status IN ('present','late')) / COUNT(*)) FROM attendance_logs WHERE student_id = u.id) AS attendanceRate,
                   (SELECT status FROM attendance_logs WHERE student_id = u.id AND scan_date = ? ORDER BY id DESC LIMIT 1) AS todayStatus
@@ -53,7 +58,7 @@ async function getRosterOverview(req, res) {
       }
     } else {
       [rows] = await pool.query(
-        `SELECT u.id, u.id_number, u.first_name, u.middle_initial, u.last_name, u.profile_picture_url, sec.name AS sectionName,
+        `SELECT u.id, u.id_number, u.first_name, u.middle_initial, u.last_name, u.profile_picture_url, u.enrollment_status AS enrollmentStatus, sec.name AS sectionName,
                 ${gradeSubquery} AS grade,
                 (SELECT ROUND(100 * SUM(status IN ('present','late')) / COUNT(*)) FROM attendance_logs WHERE student_id = u.id) AS attendanceRate,
                 (SELECT status FROM attendance_logs WHERE student_id = u.id AND scan_date = ? ORDER BY id DESC LIMIT 1) AS todayStatus
@@ -71,6 +76,7 @@ async function getRosterOverview(req, res) {
       name: `${r.first_name} ${r.middle_initial ? r.middle_initial + ' ' : ''}${r.last_name}`,
       profilePictureUrl: r.profile_picture_url || null,
       sectionName: r.sectionName || null,
+      enrollmentStatus: r.enrollmentStatus || 'enrolled',
       grade: r.grade,
       attendance: r.attendanceRate !== null ? `${r.attendanceRate}%` : '—',
       status: r.todayStatus || 'not_scanned',
@@ -722,6 +728,496 @@ async function resetStudentPasswordByTeacher(req, res) {
   }
 }
 
+function formatSectionLabel(sec) {
+  if (!sec) return 'Unassigned';
+  const strand = sec.strandCode ? `${sec.strandCode} - ` : '';
+  const grade = sec.grade_level ? `Grade ${sec.grade_level} - ` : '';
+  return `${strand}${grade}${sec.name || ''}`.trim();
+}
+
+/**
+ * GET /api/classes/advisory/:sectionId/promotion-candidates
+ * Adviser/Co-Adviser only. Returns advisory section metadata, students with general average &
+ * pass/fail indicators, enrollment status, and eligible target Grade 12 sections (for Grade 11).
+ */
+async function getAdvisoryPromotionCandidates(req, res) {
+  const sectionId = Number(req.params.sectionId);
+  if (!sectionId) {
+    return res.status(400).json({ success: false, message: 'Valid sectionId is required.' });
+  }
+  try {
+    await ensurePromotionLogsTable();
+
+    const isAdviser = await teacherIsSectionAdviser(req.user.id, sectionId);
+    if (!isAdviser) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. Only the Class Adviser or Co-Adviser of this section can manage student promotion or graduation.',
+      });
+    }
+
+    const [[section]] = await pool.query(
+      `SELECT sec.id, sec.name, sec.grade_level, sec.strand_id, st.code AS strandCode, st.title AS strandTitle
+       FROM sections sec
+       LEFT JOIN strands st ON st.id = sec.strand_id
+       WHERE sec.id = ? LIMIT 1`,
+      [sectionId]
+    );
+    if (!section) {
+      return res.status(404).json({ success: false, message: 'Advisory section not found.' });
+    }
+
+    const [studentRows] = await pool.query(
+      `SELECT u.id, u.id_number AS idNumber, u.first_name AS firstName, u.middle_initial AS middleInitial,
+              u.last_name AS lastName, u.enrollment_status AS enrollmentStatus, u.is_active AS isActive
+       FROM users u
+       WHERE u.role = 'student' AND u.section_id = ?
+       ORDER BY u.last_name ASC, u.first_name ASC`,
+      [sectionId]
+    );
+
+    const studentIds = studentRows.map((s) => s.id);
+    const gradeSummaries = await computeStudentGradeSummaries(studentIds);
+
+    const students = studentRows.map((s) => {
+      const g = gradeSummaries.get(Number(s.id)) || {
+        generalAverage: null,
+        gradedSubjectsCount: 0,
+        failingSubjectsCount: 0,
+        academicStatus: 'no_grades',
+      };
+      const fullName = `${s.lastName}, ${s.firstName}${s.middleInitial ? ' ' + s.middleInitial + '.' : ''}`;
+      return {
+        id: s.id,
+        idNumber: s.idNumber,
+        name: fullName,
+        enrollmentStatus: s.enrollmentStatus || 'enrolled',
+        isActive: Boolean(s.isActive),
+        generalAverage: g.generalAverage,
+        gradedSubjectsCount: g.gradedSubjectsCount,
+        failingSubjectsCount: g.failingSubjectsCount,
+        academicStatus: g.academicStatus,
+      };
+    });
+
+    let targetSections = [];
+    if (Number(section.grade_level) < 12) {
+      const [targets] = await pool.query(
+        `SELECT sec.id, sec.name, sec.grade_level AS gradeLevel, sec.strand_id AS strandId,
+                st.code AS strandCode, st.title AS strandTitle,
+                (SELECT COUNT(*) FROM users u WHERE u.role = 'student' AND u.section_id = sec.id AND u.enrollment_status != 'graduated') AS enrolledCount
+         FROM sections sec
+         LEFT JOIN strands st ON st.id = sec.strand_id
+         WHERE sec.grade_level > ?
+         ORDER BY (sec.strand_id = ?) DESC, st.code ASC, sec.grade_level ASC, sec.name ASC`,
+        [section.grade_level, section.strand_id || 0]
+      );
+      targetSections = targets.map((t) => ({
+        ...t,
+        sameStrand: Number(t.strandId) === Number(section.strand_id),
+      }));
+    }
+
+    const schoolYear = await getActiveSchoolYear();
+
+    return res.json({
+      success: true,
+      section: {
+        id: section.id,
+        name: section.name,
+        gradeLevel: Number(section.grade_level),
+        strandId: section.strand_id,
+        strandCode: section.strandCode || '',
+        strandTitle: section.strandTitle || '',
+        label: formatSectionLabel(section),
+      },
+      schoolYear,
+      students,
+      targetSections,
+    });
+  } catch (err) {
+    console.error('getAdvisoryPromotionCandidates error:', err);
+    return res.status(500).json({ success: false, message: 'Could not load advisory promotion data.' });
+  }
+}
+
+/**
+ * POST /api/classes/advisory/:sectionId/promote
+ * { studentIds: [...], targetSectionId, remarks? }
+ * Adviser/Co-Adviser only. Promotes enrolled students from their Grade 11 advisory section
+ * into a higher-grade section and writes an audit record to promotion_logs.
+ */
+async function promoteAdvisoryStudents(req, res) {
+  const sectionId = Number(req.params.sectionId);
+  const { studentIds, targetSectionId, remarks } = req.body || {};
+  if (!sectionId) {
+    return res.status(400).json({ success: false, message: 'Valid sectionId is required.' });
+  }
+  if (!Array.isArray(studentIds) || !studentIds.length || !targetSectionId) {
+    return res.status(400).json({ success: false, message: 'Select at least one student and a target Grade 12 section.' });
+  }
+
+  const cleanIds = [...new Set(studentIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))];
+  if (!cleanIds.length) {
+    return res.status(400).json({ success: false, message: 'No valid student IDs provided.' });
+  }
+
+  try {
+    await ensurePromotionLogsTable();
+
+    const isAdviser = await teacherIsSectionAdviser(req.user.id, sectionId);
+    if (!isAdviser) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. Only the Class Adviser or Co-Adviser of this section can promote its students.',
+      });
+    }
+
+    const [[sourceSection]] = await pool.query(
+      `SELECT sec.id, sec.name, sec.grade_level, sec.strand_id, st.code AS strandCode
+       FROM sections sec LEFT JOIN strands st ON st.id = sec.strand_id
+       WHERE sec.id = ? LIMIT 1`,
+      [sectionId]
+    );
+    if (!sourceSection) {
+      return res.status(404).json({ success: false, message: 'Source advisory section not found.' });
+    }
+
+    const [[targetSection]] = await pool.query(
+      `SELECT sec.id, sec.name, sec.grade_level, sec.strand_id, st.code AS strandCode
+       FROM sections sec LEFT JOIN strands st ON st.id = sec.strand_id
+       WHERE sec.id = ? LIMIT 1`,
+      [Number(targetSectionId)]
+    );
+    if (!targetSection) {
+      return res.status(400).json({ success: false, message: 'Target section does not exist.' });
+    }
+    if (Number(targetSection.grade_level) <= Number(sourceSection.grade_level)) {
+      return res.status(400).json({
+        success: false,
+        message: `Target section must be a higher grade level than Grade ${sourceSection.grade_level}.`,
+      });
+    }
+
+    const placeholders = cleanIds.map(() => '?').join(',');
+    const [candidates] = await pool.query(
+      `SELECT id, enrollment_status
+       FROM users
+       WHERE role = 'student' AND section_id = ? AND id IN (${placeholders})`,
+      [sectionId, ...cleanIds]
+    );
+
+    const eligibleIds = candidates
+      .filter((c) => c.enrollment_status !== 'graduated')
+      .map((c) => Number(c.id));
+    const skipped = cleanIds.length - eligibleIds.length;
+
+    if (!eligibleIds.length) {
+      return res.status(400).json({
+        success: false,
+        message: 'None of the selected students belong to this advisory section or are eligible for promotion.',
+      });
+    }
+
+    const gradeSummaries = await computeStudentGradeSummaries(eligibleIds);
+    const schoolYear = await getActiveSchoolYear();
+    const fromLabel = formatSectionLabel(sourceSection);
+    const toLabel = formatSectionLabel(targetSection);
+    const cleanRemarks = remarks ? String(remarks).trim().slice(0, 255) : null;
+
+    const eligiblePlaceholders = eligibleIds.map(() => '?').join(',');
+    const [result] = await pool.query(
+      `UPDATE users SET section_id = ?
+       WHERE role = 'student' AND section_id = ? AND enrollment_status != 'graduated' AND id IN (${eligiblePlaceholders})`,
+      [targetSection.id, sectionId, ...eligibleIds]
+    );
+
+    const logValues = eligibleIds.map((sid) => {
+      const g = gradeSummaries.get(sid);
+      return [
+        sid,
+        'promoted',
+        sourceSection.id,
+        fromLabel,
+        targetSection.id,
+        toLabel,
+        Number(sourceSection.grade_level),
+        Number(targetSection.grade_level),
+        targetSection.strandCode || sourceSection.strandCode || null,
+        g ? g.generalAverage : null,
+        schoolYear,
+        req.user.id,
+        cleanRemarks,
+      ];
+    });
+
+    await pool.query(
+      `INSERT INTO promotion_logs
+        (student_id, action, from_section_id, from_section_label, to_section_id, to_section_label,
+         from_grade_level, to_grade_level, strand_code, general_average, school_year, performed_by, remarks)
+       VALUES ?`,
+      [logValues]
+    );
+
+    try {
+      const actValues = eligibleIds.map((sid) => [
+        sid,
+        `Promoted from ${fromLabel} to ${toLabel} (${schoolYear})`.slice(0, 255),
+      ]);
+      await pool.query('INSERT INTO activity_log (student_id, description) VALUES ?', [actValues]);
+    } catch (_) {}
+
+    return res.json({
+      success: true,
+      promotedCount: result.affectedRows,
+      skippedCount: skipped,
+      message: `${result.affectedRows} student(s) promoted to ${toLabel}.${skipped ? ` ${skipped} skipped.` : ''}`,
+    });
+  } catch (err) {
+    console.error('promoteAdvisoryStudents error:', err);
+    return res.status(500).json({ success: false, message: 'Could not promote students.' });
+  }
+}
+
+/**
+ * POST /api/classes/advisory/:sectionId/graduate
+ * { studentIds: [...], remarks? }
+ * Adviser/Co-Adviser only (Grade 12 advisory section). Marks students graduated, deactivates login,
+ * and logs to promotion_logs.
+ */
+async function graduateAdvisoryStudents(req, res) {
+  const sectionId = Number(req.params.sectionId);
+  const { studentIds, remarks } = req.body || {};
+  if (!sectionId) {
+    return res.status(400).json({ success: false, message: 'Valid sectionId is required.' });
+  }
+  if (!Array.isArray(studentIds) || !studentIds.length) {
+    return res.status(400).json({ success: false, message: 'Select at least one student to graduate.' });
+  }
+
+  const cleanIds = [...new Set(studentIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))];
+  if (!cleanIds.length) {
+    return res.status(400).json({ success: false, message: 'No valid student IDs provided.' });
+  }
+
+  try {
+    await ensurePromotionLogsTable();
+
+    const isAdviser = await teacherIsSectionAdviser(req.user.id, sectionId);
+    if (!isAdviser) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. Only the Class Adviser or Co-Adviser of this section can graduate its students.',
+      });
+    }
+
+    const [[sourceSection]] = await pool.query(
+      `SELECT sec.id, sec.name, sec.grade_level, sec.strand_id, st.code AS strandCode
+       FROM sections sec LEFT JOIN strands st ON st.id = sec.strand_id
+       WHERE sec.id = ? LIMIT 1`,
+      [sectionId]
+    );
+    if (!sourceSection) {
+      return res.status(404).json({ success: false, message: 'Advisory section not found.' });
+    }
+    if (Number(sourceSection.grade_level) < 12) {
+      return res.status(400).json({
+        success: false,
+        message: 'Only Grade 12 advisory students can be marked as graduated. Promote Grade 11 students first.',
+      });
+    }
+
+    const placeholders = cleanIds.map(() => '?').join(',');
+    const [candidates] = await pool.query(
+      `SELECT id, enrollment_status
+       FROM users
+       WHERE role = 'student' AND section_id = ? AND id IN (${placeholders})`,
+      [sectionId, ...cleanIds]
+    );
+
+    const eligibleIds = candidates
+      .filter((c) => c.enrollment_status !== 'graduated')
+      .map((c) => Number(c.id));
+
+    if (!eligibleIds.length) {
+      return res.status(400).json({
+        success: false,
+        message: 'None of the selected students are currently enrolled in this Grade 12 advisory section.',
+      });
+    }
+
+    const gradeSummaries = await computeStudentGradeSummaries(eligibleIds);
+    const schoolYear = await getActiveSchoolYear();
+    const fromLabel = formatSectionLabel(sourceSection);
+    const cleanRemarks = remarks ? String(remarks).trim().slice(0, 255) : null;
+
+    const eligiblePlaceholders = eligibleIds.map(() => '?').join(',');
+    const [result] = await pool.query(
+      `UPDATE users SET enrollment_status = 'graduated', is_active = 0
+       WHERE role = 'student' AND section_id = ? AND enrollment_status != 'graduated' AND id IN (${eligiblePlaceholders})`,
+      [sectionId, ...eligibleIds]
+    );
+
+    const logValues = eligibleIds.map((sid) => {
+      const g = gradeSummaries.get(sid);
+      return [
+        sid,
+        'graduated',
+        sourceSection.id,
+        fromLabel,
+        null,
+        'Graduated',
+        Number(sourceSection.grade_level),
+        null,
+        sourceSection.strandCode || null,
+        g ? g.generalAverage : null,
+        schoolYear,
+        req.user.id,
+        cleanRemarks,
+      ];
+    });
+
+    await pool.query(
+      `INSERT INTO promotion_logs
+        (student_id, action, from_section_id, from_section_label, to_section_id, to_section_label,
+         from_grade_level, to_grade_level, strand_code, general_average, school_year, performed_by, remarks)
+       VALUES ?`,
+      [logValues]
+    );
+
+    try {
+      const actValues = eligibleIds.map((sid) => [
+        sid,
+        `Marked as Graduated from ${fromLabel} (${schoolYear})`.slice(0, 255),
+      ]);
+      await pool.query('INSERT INTO activity_log (student_id, description) VALUES ?', [actValues]);
+    } catch (_) {}
+
+    return res.json({
+      success: true,
+      graduatedCount: result.affectedRows,
+      message: `${result.affectedRows} student(s) marked as graduated.`,
+    });
+  } catch (err) {
+    console.error('graduateAdvisoryStudents error:', err);
+    return res.status(500).json({ success: false, message: 'Could not graduate students.' });
+  }
+}
+
+/**
+ * POST /api/classes/advisory/:sectionId/undo-graduate
+ * { studentIds: [...], remarks? }
+ * Adviser/Co-Adviser only. Reverses accidental graduation for students in their advisory section.
+ */
+async function undoGraduateAdvisoryStudents(req, res) {
+  const sectionId = Number(req.params.sectionId);
+  const { studentIds, remarks } = req.body || {};
+  if (!sectionId) {
+    return res.status(400).json({ success: false, message: 'Valid sectionId is required.' });
+  }
+  if (!Array.isArray(studentIds) || !studentIds.length) {
+    return res.status(400).json({ success: false, message: 'Select at least one graduated student to restore.' });
+  }
+
+  const cleanIds = [...new Set(studentIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))];
+  if (!cleanIds.length) {
+    return res.status(400).json({ success: false, message: 'No valid student IDs provided.' });
+  }
+
+  try {
+    await ensurePromotionLogsTable();
+
+    const isAdviser = await teacherIsSectionAdviser(req.user.id, sectionId);
+    if (!isAdviser) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. Only the Class Adviser or Co-Adviser of this section can restore graduated students.',
+      });
+    }
+
+    const [[sourceSection]] = await pool.query(
+      `SELECT sec.id, sec.name, sec.grade_level, sec.strand_id, st.code AS strandCode
+       FROM sections sec LEFT JOIN strands st ON st.id = sec.strand_id
+       WHERE sec.id = ? LIMIT 1`,
+      [sectionId]
+    );
+    if (!sourceSection) {
+      return res.status(404).json({ success: false, message: 'Advisory section not found.' });
+    }
+
+    const placeholders = cleanIds.map(() => '?').join(',');
+    const [candidates] = await pool.query(
+      `SELECT id FROM users
+       WHERE role = 'student' AND section_id = ? AND enrollment_status = 'graduated' AND id IN (${placeholders})`,
+      [sectionId, ...cleanIds]
+    );
+    const eligibleIds = candidates.map((c) => Number(c.id));
+
+    if (!eligibleIds.length) {
+      return res.status(400).json({
+        success: false,
+        message: 'None of the selected students are graduated members of this advisory section.',
+      });
+    }
+
+    const gradeSummaries = await computeStudentGradeSummaries(eligibleIds);
+    const schoolYear = await getActiveSchoolYear();
+    const secLabel = formatSectionLabel(sourceSection);
+    const cleanRemarks = remarks ? String(remarks).trim().slice(0, 255) : null;
+
+    const eligiblePlaceholders = eligibleIds.map(() => '?').join(',');
+    const [result] = await pool.query(
+      `UPDATE users SET enrollment_status = 'enrolled', is_active = 1
+       WHERE role = 'student' AND section_id = ? AND enrollment_status = 'graduated' AND id IN (${eligiblePlaceholders})`,
+      [sectionId, ...eligibleIds]
+    );
+
+    const logValues = eligibleIds.map((sid) => {
+      const g = gradeSummaries.get(sid);
+      return [
+        sid,
+        'undo_graduated',
+        sourceSection.id,
+        'Graduated',
+        sourceSection.id,
+        secLabel,
+        Number(sourceSection.grade_level),
+        Number(sourceSection.grade_level),
+        sourceSection.strandCode || null,
+        g ? g.generalAverage : null,
+        schoolYear,
+        req.user.id,
+        cleanRemarks,
+      ];
+    });
+
+    await pool.query(
+      `INSERT INTO promotion_logs
+        (student_id, action, from_section_id, from_section_label, to_section_id, to_section_label,
+         from_grade_level, to_grade_level, strand_code, general_average, school_year, performed_by, remarks)
+       VALUES ?`,
+      [logValues]
+    );
+
+    try {
+      const actValues = eligibleIds.map((sid) => [
+        sid,
+        `Graduation reversed; restored to ${secLabel} (${schoolYear})`.slice(0, 255),
+      ]);
+      await pool.query('INSERT INTO activity_log (student_id, description) VALUES ?', [actValues]);
+    } catch (_) {}
+
+    return res.json({
+      success: true,
+      restoredCount: result.affectedRows,
+      message: `${result.affectedRows} student(s) restored to enrolled.`,
+    });
+  } catch (err) {
+    console.error('undoGraduateAdvisoryStudents error:', err);
+    return res.status(500).json({ success: false, message: 'Could not undo graduation.' });
+  }
+}
+
 module.exports = {
   getRosterOverview,
   getMySections,
@@ -732,5 +1228,9 @@ module.exports = {
   saveEclassGrades,
   exportECRWorkbook,
   resetStudentPasswordByTeacher,
+  getAdvisoryPromotionCandidates,
+  promoteAdvisoryStudents,
+  graduateAdvisoryStudents,
+  undoGraduateAdvisoryStudents,
 };
 

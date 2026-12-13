@@ -209,6 +209,20 @@
                     </div>
                     <div class="flex-shrink-0 d-flex align-items-center gap-2 flex-wrap">
                         <button type="button"
+                            class="btn btn-warning text-dark px-3.5 py-2 fw-bold d-inline-flex align-items-center gap-2 shadow-sm text-nowrap d-none"
+                            id="btnAdvisoryPromoteStudents"
+                            title="Promote eligible Grade 11 advisory students to a Grade 12 section">
+                            <i class="bi bi-arrow-up-circle-fill fs-6"></i>
+                            <span>Promote Students</span>
+                        </button>
+                        <button type="button"
+                            class="btn btn-danger px-3.5 py-2 fw-bold d-inline-flex align-items-center gap-2 shadow-sm text-nowrap d-none"
+                            id="btnAdvisoryGraduateStudents"
+                            title="Mark eligible Grade 12 advisory students as Graduated or undo graduation">
+                            <i class="bi bi-mortarboard-fill fs-6"></i>
+                            <span>Graduate Students</span>
+                        </button>
+                        <button type="button"
                             class="btn btn-outline-success bg-white px-3.5 py-2 fw-bold d-inline-flex align-items-center gap-2 shadow-sm text-nowrap position-relative"
                             id="btnAdvisoryExcuseNotes"
                             title="Review &amp; Certify Excuse Letters for this Advisory Class">
@@ -1661,6 +1675,171 @@
         </div>
     </div>
 
+    <!-- Adviser Student Promotion & Graduation Modal -->
+    <div class="modal fade" id="advisoryProgressionModal" tabindex="-1" aria-labelledby="advProgModalTitle" aria-hidden="true">
+        <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
+                <div class="modal-header bg-dark text-white py-3 px-4">
+                    <div class="d-flex align-items-center gap-2.5">
+                        <div class="rounded-circle bg-warning text-dark d-flex align-items-center justify-content-center flex-shrink-0"
+                            id="advProgModalIconBox" style="width: 38px; height: 38px;">
+                            <i class="bi bi-arrow-up-circle-fill fs-5" id="advProgModalIcon"></i>
+                        </div>
+                        <div>
+                            <h5 class="modal-title fw-bold mb-0" id="advProgModalTitle">Promote Advisory Students</h5>
+                            <div class="small text-white-50" id="advProgModalSubtitle">Loading advisory section...</div>
+                        </div>
+                    </div>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+
+                <div class="modal-body p-4 bg-light">
+                    <!-- Summary Pills -->
+                    <div class="row g-2 mb-3" id="advProgSummaryRow">
+                        <div class="col-6 col-md-3">
+                            <div class="bg-white border rounded-3 p-2.5 text-center shadow-sm">
+                                <div class="micro-text text-muted fw-semibold text-uppercase">Total in Section</div>
+                                <div class="fs-5 fw-bold text-dark" id="advProgStatTotal">0</div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="bg-white border rounded-3 p-2.5 text-center shadow-sm">
+                                <div class="micro-text text-success fw-semibold text-uppercase">Passing (&ge; 75)</div>
+                                <div class="fs-5 fw-bold text-success" id="advProgStatPassing">0</div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="bg-white border rounded-3 p-2.5 text-center shadow-sm">
+                                <div class="micro-text text-danger fw-semibold text-uppercase">Needs Review (&lt; 75)</div>
+                                <div class="fs-5 fw-bold text-danger" id="advProgStatFailing">0</div>
+                            </div>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <div class="bg-white border rounded-3 p-2.5 text-center shadow-sm">
+                                <div class="micro-text text-secondary fw-semibold text-uppercase" id="advProgStatFourthLabel">No Grades Yet</div>
+                                <div class="fs-5 fw-bold text-secondary" id="advProgStatFourth">0</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Search, Filter & Quick Select Bar -->
+                    <div class="bg-white border rounded-3 p-3 mb-3 shadow-sm">
+                        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+                            <div class="d-flex flex-wrap align-items-center gap-2 flex-grow-1">
+                                <div class="input-group input-group-sm" style="max-width: 280px;">
+                                    <span class="input-group-text bg-light border-end-0"><i class="bi bi-search text-muted"></i></span>
+                                    <input type="text" class="form-control border-start-0" id="advProgSearchInput" placeholder="Search student name or ID...">
+                                </div>
+                                <div class="btn-group btn-group-sm" role="group" id="advProgFilterGroup">
+                                    <button type="button" class="btn btn-outline-secondary active" data-filter="all">All</button>
+                                    <button type="button" class="btn btn-outline-success" data-filter="passing">Passing</button>
+                                    <button type="button" class="btn btn-outline-danger" data-filter="failing">Failing / No Grades</button>
+                                    <button type="button" class="btn btn-outline-dark d-none" id="advProgFilterGraduatedBtn" data-filter="graduated">Graduated</button>
+                                </div>
+                            </div>
+                            <div class="d-flex align-items-center gap-2">
+                                <button type="button" class="btn btn-sm btn-outline-success fw-semibold" id="btnAdvProgSelectPassing">
+                                    <i class="bi bi-check2-all me-1"></i> Select All Passing
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-secondary" id="btnAdvProgClearSelection">
+                                    Clear
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Alert Banner for Feedback / Academic Warnings -->
+                    <div id="advProgWarningBanner" class="alert alert-warning d-none py-2.5 px-3 small mb-3 rounded-3 d-flex align-items-start gap-2">
+                        <i class="bi bi-exclamation-triangle-fill fs-6 flex-shrink-0 mt-0.5"></i>
+                        <div id="advProgWarningText"></div>
+                    </div>
+                    <div id="advProgFeedbackBanner" class="alert d-none py-2.5 px-3 small mb-3 rounded-3"></div>
+
+                    <!-- Candidates Table -->
+                    <div class="bg-white border rounded-3 overflow-hidden shadow-sm mb-3">
+                        <div class="table-responsive" style="max-height: 310px; overflow-y: auto;">
+                            <table class="table table-sm table-hover align-middle mb-0 text-sm">
+                                <thead class="table-light" style="position: sticky; top: 0; z-index: 2;">
+                                    <tr>
+                                        <th style="width: 40px;" class="text-center">
+                                            <input type="checkbox" class="form-check-input" id="advProgSelectAll" title="Select all visible students">
+                                        </th>
+                                        <th>Student Name</th>
+                                        <th>ID Number</th>
+                                        <th class="text-center">General Average</th>
+                                        <th class="text-center">Academic Standing</th>
+                                        <th class="text-center">Enrollment Status</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="advProgTableBody">
+                                    <tr><td colspan="6" class="text-center text-muted py-4">Loading advisory roster...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- Grade 11 Promotion Controls -->
+                    <div id="advPromoteControls" class="bg-white border rounded-3 p-3 shadow-sm d-none">
+                        <div class="row g-3 align-items-end">
+                            <div class="col-12 col-md-6">
+                                <label for="advTargetSectionSelect" class="form-label small fw-bold text-dark mb-1">
+                                    <i class="bi bi-diagram-3-fill text-warning me-1"></i> Target Grade 12 Section <span class="text-danger">*</span>
+                                </label>
+                                <select class="form-select form-select-sm" id="advTargetSectionSelect">
+                                    <option value="">— Select Grade 12 target section —</option>
+                                </select>
+                            </div>
+                            <div class="col-12 col-md-6">
+                                <label for="advPromoteRemarksInput" class="form-label small fw-bold text-dark mb-1">
+                                    Adviser Remarks <span class="text-muted fw-normal">(Optional)</span>
+                                </label>
+                                <input type="text" class="form-control form-control-sm" id="advPromoteRemarksInput"
+                                    maxlength="250" placeholder="e.g., Completed Grade 11 academic requirements">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Grade 12 Graduation Controls -->
+                    <div id="advGraduateControls" class="bg-white border rounded-3 p-3 shadow-sm d-none">
+                        <div class="row g-3 align-items-end">
+                            <div class="col-12 col-md-7">
+                                <label for="advGraduateRemarksInput" class="form-label small fw-bold text-dark mb-1">
+                                    Adviser Remarks <span class="text-muted fw-normal">(Optional)</span>
+                                </label>
+                                <input type="text" class="form-control form-control-sm" id="advGraduateRemarksInput"
+                                    maxlength="250" placeholder="e.g., Cleared for Senior High School Graduation">
+                            </div>
+                            <div class="col-12 col-md-5">
+                                <div class="micro-text text-muted bg-light border rounded-2 p-2">
+                                    <i class="bi bi-info-circle-fill text-primary me-1"></i>
+                                    Marking students as <strong>Graduated</strong> deactivates their student portal login. Select graduated students and click <strong>Undo Graduation</strong> to reverse an accidental entry.
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="modal-footer bg-white py-3 px-4 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <div class="small text-muted fw-semibold">
+                        <span class="badge bg-dark rounded-pill me-1" id="advProgSelectedCount">0</span> student(s) selected
+                    </div>
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                        <button type="button" class="btn btn-outline-secondary btn-sm px-3 fw-semibold" data-bs-dismiss="modal">Close</button>
+                        <button type="button" class="btn btn-warning text-dark btn-sm px-3.5 fw-bold d-none" id="btnConfirmAdvPromote">
+                            <i class="bi bi-arrow-up-circle-fill me-1"></i> Promote Selected
+                        </button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm px-3 fw-semibold d-none" id="btnConfirmAdvUndoGraduate">
+                            <i class="bi bi-arrow-counterclockwise me-1"></i> Undo Graduation
+                        </button>
+                        <button type="button" class="btn btn-danger btn-sm px-3.5 fw-bold d-none" id="btnConfirmAdvGraduate">
+                            <i class="bi bi-mortarboard-fill me-1"></i> Graduate Selected
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Bootstrap Bundle JS & Main Logic -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <!-- Document Rendering Engines: PDF, DOCX, XLSX -->
@@ -1674,7 +1853,7 @@
     <script src="../session.js"></script>
     <script src="../avatar_cropper.js"></script>
     <script src="report_card_logos.js"></script>
-    <script src="class_management_teacher.js?v=20261104-07"></script>
+    <script src="class_management_teacher.js?v=20261214-01"></script>
 </body>
 
 </html>

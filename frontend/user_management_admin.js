@@ -235,28 +235,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (currentVal) assignSectionSelect.value = currentVal;
         }
 
-        // 2. Manage card Assign Section
-        const manageAssignSectionSelect = document.getElementById('manageAssignSectionSelect');
-        if (manageAssignSectionSelect) {
-            const currentVal = manageAssignSectionSelect.value;
-            manageAssignSectionSelect.innerHTML = formattedOptions;
-            if (currentVal) manageAssignSectionSelect.value = currentVal;
-        }
-
-        // 3. Manage card Section Filter
-        const manageSectionFilter = document.getElementById('manageSectionFilter');
-        if (manageSectionFilter) {
-            const currentVal = manageSectionFilter.value;
-            const plainOptions = sectionsCache.map(s => {
-                const prefix = s.grade_level ? `G${s.grade_level} ` : '';
-                const strand = s.strandCode ? `[${s.strandCode}] ` : '';
-                return `<option value="${s.id}">${prefix}${strand}${escapeHtml(s.name)}</option>`;
-            }).join('');
-            manageSectionFilter.innerHTML = `<option value="">All sections</option>${plainOptions}`;
-            if (currentVal) manageSectionFilter.value = currentVal;
-        }
-
-        // 4. Link Student Filter
+        // 2. Link Student Filter
         const linkStudentSecEl = document.getElementById('linkStudentSectionFilter');
         if (linkStudentSecEl) {
             const currentVal = linkStudentSecEl.value;
@@ -265,7 +244,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (currentVal) linkStudentSecEl.value = currentVal;
         }
 
-        // 5. Adviser selects
+        // 3. Adviser selects
         const adviserOptions = sectionsCache.map(s => `<option value="${s.id}">${s.grade_level ? `G${s.grade_level} ` : ''}${s.strandCode ? `[${s.strandCode}] ` : ''}${escapeHtml(s.name)}</option>`).join('');
         if (userAdviserSectionSelect) {
             const currentVal = userAdviserSectionSelect.value;
@@ -279,7 +258,6 @@ document.addEventListener('DOMContentLoaded', () => {
             if (currentVal) editAdviserSectionSelect.value = currentVal;
         }
 
-        refreshPromoteSectionOptions();
         refreshStudentSections();
         refreshTableStudentSections();
     }
@@ -490,8 +468,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (strandsData && strandsData.success && Array.isArray(strandsData.strands)) {
                     strandsCache = strandsData.strands;
                     const strandOptions = strandsCache.map(s => `<option value="${s.id}">${s.code} - ${s.title}</option>`).join('');
-                    const mStrand = document.getElementById('manageStrandFilter');
-                    if (mStrand) mStrand.innerHTML = `<option value="">All clusters</option>${strandOptions}`;
+                    const promoStrand = document.getElementById('promoReportStrandFilter');
+                    if (promoStrand) {
+                        const curCode = promoStrand.value;
+                        const codeOptions = strandsCache.map(s => `<option value="${s.code}">${s.code} - ${s.title}</option>`).join('');
+                        promoStrand.innerHTML = `<option value="">All clusters</option>${codeOptions}`;
+                        if (curCode) promoStrand.value = curCode;
+                    }
                     if (studentStrandSelect) studentStrandSelect.innerHTML = `<option value="" disabled selected>— Select Cluster —</option>${strandOptions}`;
                     const parentLinksStrandEl = document.getElementById('parentLinksStrandFilter');
                     if (parentLinksStrandEl) parentLinksStrandEl.innerHTML = `<option value="">All Clusters</option>${strandOptions}`;
@@ -691,13 +674,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
             window.hideTeacherSubjectSuggestions = hideSuggestions;
         }
-    }
-
-    function refreshPromoteSectionOptions() {
-        const strandId = document.getElementById('manageStrandFilter').value;
-        const grade12Sections = sectionsMatching(strandId, '12');
-        document.getElementById('managePromoteSectionSelect').innerHTML =
-            `<option value="">— Choose a Grade 12 section —</option>${sectionOptionsHtml(grade12Sections)}`;
     }
 
     loadReferenceData();
@@ -946,7 +922,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 loadParentOptions();
                 updateStudentSuggestions();
                 loadParentLinks();
-                loadManageStudents();
+                loadPromotionReport();
             }
         } catch (err) {
             console.error('Error creating user:', err);
@@ -1790,7 +1766,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (roleLabel === 'parent' || roleLabel === 'student') {
                         loadParentOptions();
                         loadStudentOptionsForLinking();
-                        loadManageStudents();
+                        loadPromotionReport();
                     }
                 } else {
                     if (alertEl) {
@@ -2009,165 +1985,135 @@ document.addEventListener('DOMContentLoaded', () => {
     updateStudentSuggestions();
     loadParentLinks();
 
-    // --- Section, Promotion & Graduation Manager ---
-    const manageStrandFilter = document.getElementById('manageStrandFilter');
-    const manageGradeFilter = document.getElementById('manageGradeFilter');
-    const manageSectionFilter = document.getElementById('manageSectionFilter');
-    const manageStatusFilter = document.getElementById('manageStatusFilter');
-    const manageSearch = document.getElementById('manageSearch');
-    const manageSelectAll = document.getElementById('manageSelectAll');
-    const manageSelectedCount = document.getElementById('manageSelectedCount');
-    const manageStudentsTableBody = document.getElementById('manageStudentsTableBody');
+    // --- Promotion & Graduation Audit Report (Read-Only, Adviser-Processed) ---
+    const promoReportSearch = document.getElementById('promoReportSearch');
+    const promoReportActionFilter = document.getElementById('promoReportActionFilter');
+    const promoReportStrandFilter = document.getElementById('promoReportStrandFilter');
+    const promoReportSyFilter = document.getElementById('promoReportSyFilter');
+    const promoReportTableBody = document.getElementById('promoReportTableBody');
+    const promoReportCountText = document.getElementById('promoReportCountText');
 
-    function updateManageSelectedCount() {
-        manageSelectedCount.textContent = manageStudentsTableBody.querySelectorAll('.manage-row-check:checked').length;
-    }
-
-    async function loadManageStudents() {
+    function buildPromotionReportParams(includeToken = false) {
         const params = new URLSearchParams();
-        if (manageStrandFilter.value) params.set('strandId', manageStrandFilter.value);
-        if (manageGradeFilter.value) params.set('gradeLevel', manageGradeFilter.value);
-        if (manageSectionFilter.value) params.set('sectionId', manageSectionFilter.value);
-        if (manageStatusFilter.value) params.set('enrollmentStatus', manageStatusFilter.value);
-        if (manageSearch.value.trim()) params.set('search', manageSearch.value.trim());
-
-        const data = await authedFetch(`/api/users/students?${params}`, token);
-        manageStudentsTableBody.innerHTML = '';
-        manageSelectAll.checked = false;
-
-        if (!data.success || !data.students.length) {
-            manageStudentsTableBody.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-3">No students match these filters.</td></tr>';
-            updateManageSelectedCount();
-            return;
-        }
-
-        for (const s of data.students) {
-            const name = `${s.firstName} ${s.middleInitial ? s.middleInitial + ' ' : ''}${s.lastName}`;
-            const sectionInfo = s.sectionName ? `${s.strandCode} - Grade ${s.gradeLevel} - ${s.sectionName}` : '— No section —';
-            const statusBadge = s.enrollmentStatus === 'graduated'
-                ? '<span class="badge bg-secondary">Graduated</span>'
-                : s.enrollmentStatus === 'dropped'
-                    ? '<span class="badge bg-danger-subtle text-danger">Dropped</span>'
-                    : '<span class="badge bg-success-subtle text-success">Enrolled</span>';
-            const tr = document.createElement('tr');
-            tr.innerHTML = `
-                <td><input type="checkbox" class="manage-row-check" value="${s.id}"></td>
-                <td>${name}</td>
-                <td>${s.idNumber}</td>
-                <td>${sectionInfo}</td>
-                <td>${statusBadge}</td>
-            `;
-            manageStudentsTableBody.appendChild(tr);
-        }
-
-        manageStudentsTableBody.querySelectorAll('.manage-row-check').forEach(cb => {
-            cb.addEventListener('change', updateManageSelectedCount);
-        });
-        updateManageSelectedCount();
+        if (includeToken && token) params.set('token', token);
+        if (promoReportSearch && promoReportSearch.value.trim()) params.set('search', promoReportSearch.value.trim());
+        if (promoReportActionFilter && promoReportActionFilter.value) params.set('action', promoReportActionFilter.value);
+        if (promoReportStrandFilter && promoReportStrandFilter.value) params.set('strandCode', promoReportStrandFilter.value);
+        if (promoReportSyFilter && promoReportSyFilter.value) params.set('schoolYear', promoReportSyFilter.value);
+        return params;
     }
 
-    function getManageSelectedIds() {
-        return Array.from(manageStudentsTableBody.querySelectorAll('.manage-row-check:checked')).map(cb => cb.value);
-    }
-
-    manageSelectAll.addEventListener('change', () => {
-        manageStudentsTableBody.querySelectorAll('.manage-row-check').forEach(cb => { cb.checked = manageSelectAll.checked; });
-        updateManageSelectedCount();
-    });
-
-    function refreshManageStrands() {
-        const gradeLevel = manageGradeFilter.value;
-        const currentStrand = manageStrandFilter.value;
-        const matchingStrands = strandsMatchingGrade(gradeLevel);
-        const strandOptions = matchingStrands.map(s => `<option value="${s.id}">${s.code} - ${s.title}</option>`).join('');
-        manageStrandFilter.innerHTML = `<option value="">All clusters</option>${strandOptions}`;
-        if (currentStrand && matchingStrands.some(s => String(s.id) === String(currentStrand))) {
-            manageStrandFilter.value = currentStrand;
-        } else {
-            manageStrandFilter.value = '';
+    function formatPromoDateTime(iso) {
+        if (!iso) return '—';
+        try {
+            return new Date(iso).toLocaleString('en-PH', {
+                year: 'numeric',
+                month: 'short',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+            });
+        } catch (_) {
+            return String(iso);
         }
-        const matching = sectionsMatching(manageStrandFilter.value, manageGradeFilter.value);
-        manageSectionFilter.innerHTML = `<option value="">All sections</option>${sectionOptionsHtml(matching)}`;
     }
 
-    manageStrandFilter.addEventListener('change', () => {
-        if (manageStrandFilter.value && !manageGradeFilter.value) {
-            const strandSections = sectionsCache.filter(s => String(s.strand_id) === String(manageStrandFilter.value));
-            const uniqueGrades = [...new Set(strandSections.map(s => s.grade_level))];
-            if (uniqueGrades.length === 1) {
-                manageGradeFilter.value = String(uniqueGrades[0]);
-                refreshManageStrands();
+    async function loadPromotionReport() {
+        if (!promoReportTableBody) return;
+        const params = buildPromotionReportParams(false);
+        try {
+            const data = await authedFetch(`/api/users/promotion-report?${params.toString()}`, token);
+            if (!data || !data.success) {
+                promoReportTableBody.innerHTML = '<tr><td colspan="8" class="text-center text-danger py-3">Could not load promotion &amp; graduation report.</td></tr>';
+                return;
             }
+
+            const summary = data.summary || {};
+            const elPromoted = document.getElementById('promoSummaryPromoted');
+            const elGraduated = document.getElementById('promoSummaryGraduated');
+            const elRestored = document.getElementById('promoSummaryRestored');
+            const elTotal = document.getElementById('promoSummaryTotal');
+            if (elPromoted) elPromoted.textContent = String(summary.totalPromoted || 0);
+            if (elGraduated) elGraduated.textContent = String(summary.totalGraduated || 0);
+            if (elRestored) elRestored.textContent = String(summary.totalRestored || 0);
+            if (elTotal) elTotal.textContent = String(summary.totalRecords || 0);
+
+            if (promoReportSyFilter && Array.isArray(data.schoolYears)) {
+                const prevSy = promoReportSyFilter.value;
+                promoReportSyFilter.innerHTML = '<option value="">All school years</option>' +
+                    data.schoolYears.map(sy => `<option value="${escapeHtml(sy)}">${escapeHtml(sy)}</option>`).join('');
+                if (prevSy && data.schoolYears.includes(prevSy)) {
+                    promoReportSyFilter.value = prevSy;
+                }
+            }
+
+            const records = data.records || [];
+            if (promoReportCountText) {
+                promoReportCountText.textContent = `Showing ${records.length} record${records.length === 1 ? '' : 's'}`;
+            }
+
+            if (!records.length) {
+                promoReportTableBody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-4">No promotion or graduation records logged yet. Records appear automatically when Class Advisers promote or graduate students.</td></tr>';
+                return;
+            }
+
+            promoReportTableBody.innerHTML = records.map(r => {
+                let actionBadge = '<span class="badge bg-secondary">Updated</span>';
+                if (r.action === 'promoted') {
+                    actionBadge = '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle"><i class="bi bi-arrow-up-circle-fill me-1"></i>Promoted</span>';
+                } else if (r.action === 'graduated') {
+                    actionBadge = '<span class="badge bg-danger-subtle text-danger border border-danger-subtle"><i class="bi bi-mortarboard-fill me-1"></i>Graduated</span>';
+                } else if (r.action === 'undo_graduated') {
+                    actionBadge = '<span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle"><i class="bi bi-arrow-counterclockwise me-1"></i>Restored</span>';
+                }
+
+                const avgCell = r.generalAverage !== null && r.generalAverage !== undefined
+                    ? `<span class="badge rounded-pill ${r.generalAverage >= 75 ? 'bg-success-subtle text-success' : 'bg-danger-subtle text-danger'} fw-bold">${Number(r.generalAverage).toFixed(2)}</span>`
+                    : '<span class="text-muted">N/A</span>';
+
+                const remarksHtml = r.remarks
+                    ? `<div class="micro-text text-muted fst-italic mt-0.5">${escapeHtml(r.remarks)}</div>`
+                    : '';
+
+                return `
+                    <tr>
+                        <td class="text-nowrap text-muted micro-text">${escapeHtml(formatPromoDateTime(r.createdAt))}</td>
+                        <td>
+                            <div class="fw-semibold text-dark">${escapeHtml(r.studentName)}</div>
+                            <div class="micro-text text-muted">${escapeHtml(r.studentIdNumber)}</div>
+                        </td>
+                        <td>${actionBadge}${remarksHtml}</td>
+                        <td>${escapeHtml(r.fromSectionLabel)}</td>
+                        <td class="fw-medium">${escapeHtml(r.toSectionLabel)}</td>
+                        <td class="text-center">${avgCell}</td>
+                        <td>${escapeHtml(r.adviserName)}</td>
+                        <td class="text-nowrap">${escapeHtml(r.schoolYear)}</td>
+                    </tr>
+                `;
+            }).join('');
+        } catch (err) {
+            console.error('loadPromotionReport error:', err);
+            promoReportTableBody.innerHTML = '<tr><td colspan="8" class="text-center text-danger py-3">Error loading promotion report.</td></tr>';
         }
-        const matching = sectionsMatching(manageStrandFilter.value, manageGradeFilter.value);
-        manageSectionFilter.innerHTML = `<option value="">All sections</option>${sectionOptionsHtml(matching)}`;
-        refreshPromoteSectionOptions();
-        loadManageStudents();
-    });
-    manageGradeFilter.addEventListener('change', () => {
-        refreshManageStrands();
-        loadManageStudents();
-    });
-    manageSectionFilter.addEventListener('change', loadManageStudents);
-    manageStatusFilter.addEventListener('change', loadManageStudents);
-    let manageSearchTimer;
-    manageSearch.addEventListener('input', () => {
-        clearTimeout(manageSearchTimer);
-        manageSearchTimer = setTimeout(loadManageStudents, 300);
-    });
+    }
 
-    document.getElementById('btnBulkAssignSection').addEventListener('click', async () => {
-        const studentIds = getManageSelectedIds();
-        if (!studentIds.length) { alert('Select at least one student.'); return; }
-        const sectionId = document.getElementById('manageAssignSectionSelect').value || null;
-        if (!confirm(`Assign ${studentIds.length} student(s) to the selected section?`)) return;
-        const result = await authedFetch('/api/users/bulk-assign-section', token, {
-            method: 'POST',
-            body: JSON.stringify({ studentIds, sectionId }),
+    if (promoReportActionFilter) promoReportActionFilter.addEventListener('change', loadPromotionReport);
+    if (promoReportStrandFilter) promoReportStrandFilter.addEventListener('change', loadPromotionReport);
+    if (promoReportSyFilter) promoReportSyFilter.addEventListener('change', loadPromotionReport);
+    let promoReportSearchTimer;
+    if (promoReportSearch) {
+        promoReportSearch.addEventListener('input', () => {
+            clearTimeout(promoReportSearchTimer);
+            promoReportSearchTimer = setTimeout(loadPromotionReport, 300);
         });
-        alert(result.message);
-        if (result.success) { loadManageStudents(); loadUsers(currentPage); }
+    }
+    document.getElementById('btnRefreshPromotionReport')?.addEventListener('click', loadPromotionReport);
+    document.getElementById('btnExportPromotionReport')?.addEventListener('click', () => {
+        const params = buildPromotionReportParams(true);
+        window.open(`${window.MENTORAE_CONFIG.API_BASE_URL}/api/users/promotion-report/export?${params.toString()}`, '_blank');
     });
 
-    document.getElementById('btnPromote').addEventListener('click', async () => {
-        const studentIds = getManageSelectedIds();
-        const targetSectionId = document.getElementById('managePromoteSectionSelect').value;
-        if (!studentIds.length) { alert('Select at least one student.'); return; }
-        if (!targetSectionId) { alert('Choose a Grade 12 target section.'); return; }
-        if (!confirm(`Promote ${studentIds.length} student(s) to the selected Grade 12 section?`)) return;
-        const result = await authedFetch('/api/users/promote', token, {
-            method: 'POST',
-            body: JSON.stringify({ studentIds, targetSectionId }),
-        });
-        alert(result.message);
-        if (result.success) { loadManageStudents(); loadUsers(currentPage); }
-    });
-
-    document.getElementById('btnGraduate').addEventListener('click', async () => {
-        const studentIds = getManageSelectedIds();
-        if (!studentIds.length) { alert('Select at least one student.'); return; }
-        if (!confirm(`Mark ${studentIds.length} student(s) as graduated? This also deactivates their login.`)) return;
-        const result = await authedFetch('/api/users/graduate', token, {
-            method: 'POST',
-            body: JSON.stringify({ studentIds }),
-        });
-        alert(result.message);
-        if (result.success) { loadManageStudents(); loadUsers(currentPage); }
-    });
-
-    document.getElementById('btnUndoGraduate').addEventListener('click', async () => {
-        const studentIds = getManageSelectedIds();
-        if (!studentIds.length) { alert('Select at least one graduated student to restore.'); return; }
-        if (!confirm(`Restore ${studentIds.length} student(s) to enrolled and reactivate their login?`)) return;
-        const result = await authedFetch('/api/users/undo-graduate', token, {
-            method: 'POST',
-            body: JSON.stringify({ studentIds }),
-        });
-        alert(result.message);
-        if (result.success) { loadManageStudents(); loadUsers(currentPage); }
-    });
-
-    loadManageStudents();
+    loadPromotionReport();
 
     document.getElementById('tableSearchField').addEventListener('input', () => loadUsers(1));
     const roleFilterEl = document.getElementById('roleFilterDropdown');
@@ -2919,8 +2865,8 @@ document.addEventListener('DOMContentLoaded', () => {
             fileInput.value = '';
             loadOverview();
             loadUsers();
-            if (typeof loadManageStudents === 'function') {
-                loadManageStudents();
+            if (typeof loadPromotionReport === 'function') {
+                loadPromotionReport();
             }
         } catch (err) {
             clearInterval(progressInterval);

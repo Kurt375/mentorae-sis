@@ -5,6 +5,7 @@ const ExcelJS = require('exceljs');
 const pool = require('../config/db');
 const { parsePagination, paginatedMeta } = require('../utils/pagination');
 const { notify } = require('../utils/notifications');
+const { ensurePromotionLogsTable, getActiveSchoolYear } = require('../utils/promotionLogs');
 
 /** Shared by the single-create route AND bulk import, so both always
  * generate ID numbers / emails the exact same way. */
@@ -1220,91 +1221,292 @@ async function bulkAssignSection(req, res) {
 }
 
 /**
- * POST /api/users/promote  { studentIds: [...], targetSectionId }
- * Like bulk-assign-section, but for the specific "move up a grade level" case: it
- * verifies the target section is actually a higher grade level than each student's
- * current section before moving them, and reports how many were skipped otherwise
- * (e.g. a student was accidentally included from the wrong grade level).
+ * POST /api/users/promote — Deprecated for Admin.
+ * Student promotion is exclusively handled by Class Advisers in Teacher Class Management.
  */
 async function promoteStudents(req, res) {
-  const { studentIds, targetSectionId } = req.body;
-  if (!Array.isArray(studentIds) || !studentIds.length || !targetSectionId) {
-    return res.status(400).json({ success: false, message: 'Select students and a target section.' });
+  return res.status(403).json({
+    success: false,
+    message: 'Student promotion is exclusively managed by Class Advisers in Teacher Class Management.',
+  });
+}
+
+/**
+ * POST /api/users/graduate — Deprecated for Admin.
+ * Student graduation is exclusively handled by Grade 12 Class Advisers in Teacher Class Management.
+ */
+async function graduateStudents(req, res) {
+  return res.status(403).json({
+    success: false,
+    message: 'Student graduation is exclusively managed by Class Advisers in Teacher Class Management.',
+  });
+}
+
+/**
+ * POST /api/users/undo-graduate — Deprecated for Admin.
+ * Reversing graduation is exclusively handled by Class Advisers in Teacher Class Management.
+ */
+async function undoGraduateStudents(req, res) {
+  return res.status(403).json({
+    success: false,
+    message: 'Reversing graduation is exclusively managed by Class Advisers in Teacher Class Management.',
+  });
+}
+
+/**
+ * Helper to query promotion & graduation audit records with filters.
+ */
+async function queryPromotionReportRows(query = {}) {
+  await ensurePromotionLogsTable();
+
+  const conditions = ['1 = 1'];
+  const params = [];
+
+  if (query.action && ['promoted', 'graduated', 'undo_graduated'].includes(query.action)) {
+    conditions.push('pl.action = ?');
+    params.push(query.action);
   }
+  if (query.strandCode && query.strandCode !== 'all') {
+    conditions.push('pl.strand_code = ?');
+    params.push(query.strandCode);
+  }
+  if (query.schoolYear && query.schoolYear !== 'all') {
+    conditions.push('pl.school_year = ?');
+    params.push(query.schoolYear);
+  }
+  if (query.search && String(query.search).trim()) {
+    const like = `%${String(query.search).trim()}%`;
+    conditions.push(`(
+      s.first_name LIKE ? OR s.last_name LIKE ? OR s.id_number LIKE ?
+      OR CONCAT(s.first_name, ' ', s.last_name) LIKE ?
+      OR CONCAT(s.last_name, ', ', s.first_name) LIKE ?
+      OR adv.first_name LIKE ? OR adv.last_name LIKE ?
+      OR CONCAT(adv.first_name, ' ', adv.last_name) LIKE ?
+      OR pl.from_section_label LIKE ? OR pl.to_section_label LIKE ?
+    )`);
+    params.push(like, like, like, like, like, like, like, like, like, like);
+  }
+
+  const limit = Math.min(Math.max(parseInt(query.limit, 10) || 500, 1), 2000);
+
+  const [rows] = await pool.query(
+    `SELECT pl.id, pl.student_id AS studentId, pl.action,
+            pl.from_section_id AS fromSectionId, pl.from_section_label AS fromSectionLabel,
+            pl.to_section_id AS toSectionId, pl.to_section_label AS toSectionLabel,
+            pl.from_grade_level AS fromGradeLevel, pl.to_grade_level AS toGradeLevel,
+            pl.strand_code AS strandCode, pl.general_average AS generalAverage,
+            pl.school_year AS schoolYear, pl.remarks, pl.created_at AS createdAt,
+            s.id_number AS studentIdNumber, s.first_name AS studentFirstName,
+            s.middle_initial AS studentMiddleInitial, s.last_name AS studentLastName,
+            s.enrollment_status AS currentEnrollmentStatus,
+            adv.id AS adviserId, adv.id_number AS adviserIdNumber,
+            adv.first_name AS adviserFirstName, adv.middle_initial AS adviserMiddleInitial,
+            adv.last_name AS adviserLastName
+     FROM promotion_logs pl
+     LEFT JOIN users s ON s.id = pl.student_id
+     LEFT JOIN users adv ON adv.id = pl.performed_by
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY pl.created_at DESC, pl.id DESC
+     LIMIT ?`,
+    [...params, limit]
+  );
+
+  return rows.map((r) => {
+    const studentName = r.studentFirstName || r.studentLastName
+      ? `${r.studentLastName || ''}, ${r.studentFirstName || ''}${r.studentMiddleInitial ? ' ' + r.studentMiddleInitial + '.' : ''}`.replace(/^,\s*/, '').trim()
+      : `Student #${r.studentId}`;
+    const adviserName = r.adviserFirstName || r.adviserLastName
+      ? `${r.adviserFirstName || ''} ${r.adviserMiddleInitial ? r.adviserMiddleInitial + '. ' : ''}${r.adviserLastName || ''}`.trim()
+      : 'Class Adviser';
+    return {
+      id: r.id,
+      studentId: r.studentId,
+      studentIdNumber: r.studentIdNumber || '—',
+      studentName,
+      currentEnrollmentStatus: r.currentEnrollmentStatus || 'enrolled',
+      action: r.action,
+      fromSectionId: r.fromSectionId,
+      fromSectionLabel: r.fromSectionLabel || '—',
+      toSectionId: r.toSectionId,
+      toSectionLabel: r.toSectionLabel || '—',
+      fromGradeLevel: r.fromGradeLevel,
+      toGradeLevel: r.toGradeLevel,
+      strandCode: r.strandCode || '—',
+      generalAverage: r.generalAverage !== null && r.generalAverage !== undefined ? Number(r.generalAverage) : null,
+      schoolYear: r.schoolYear || '—',
+      adviserId: r.adviserId,
+      adviserIdNumber: r.adviserIdNumber || '',
+      adviserName,
+      remarks: r.remarks || '',
+      createdAt: r.createdAt,
+    };
+  });
+}
+
+/**
+ * GET /api/users/promotion-report
+ * Read-only Admin audit report of adviser-processed student promotions and graduations.
+ */
+async function getPromotionReport(req, res) {
   try {
-    const [[targetSection]] = await pool.query('SELECT id, grade_level FROM sections WHERE id = ?', [targetSectionId]);
-    if (!targetSection) {
-      return res.status(400).json({ success: false, message: 'That target section does not exist.' });
-    }
+    const records = await queryPromotionReportRows(req.query);
 
-    const placeholders = studentIds.map(() => '?').join(',');
-    const [candidates] = await pool.query(
-      `SELECT u.id, sec.grade_level AS currentGradeLevel
-       FROM users u LEFT JOIN sections sec ON sec.id = u.section_id
-       WHERE u.role = 'student' AND u.id IN (${placeholders})`,
-      studentIds
+    const [[counts]] = await pool.query(`
+      SELECT
+        SUM(CASE WHEN action = 'promoted' THEN 1 ELSE 0 END) AS totalPromoted,
+        SUM(CASE WHEN action = 'graduated' THEN 1 ELSE 0 END) AS totalGraduated,
+        SUM(CASE WHEN action = 'undo_graduated' THEN 1 ELSE 0 END) AS totalRestored,
+        COUNT(*) AS totalRecords
+      FROM promotion_logs
+    `);
+
+    const [syRows] = await pool.query(
+      `SELECT DISTINCT school_year FROM promotion_logs WHERE school_year IS NOT NULL AND school_year != '' ORDER BY school_year DESC`
     );
-
-    const eligibleIds = candidates
-      .filter((c) => c.currentGradeLevel == null || c.currentGradeLevel < targetSection.grade_level)
-      .map((c) => c.id);
-    const skipped = candidates.length - eligibleIds.length;
-
-    if (!eligibleIds.length) {
-      return res.status(400).json({ success: false, message: 'None of the selected students are eligible to move to that section (already at or above that grade level).' });
-    }
-
-    const eligiblePlaceholders = eligibleIds.map(() => '?').join(',');
-    const [result] = await pool.query(
-      `UPDATE users SET section_id = ? WHERE role = 'student' AND id IN (${eligiblePlaceholders})`,
-      [targetSectionId, ...eligibleIds]
-    );
+    const activeSY = await getActiveSchoolYear();
+    const schoolYears = [...new Set([activeSY, ...syRows.map((r) => r.school_year)].filter(Boolean))];
 
     return res.json({
       success: true,
-      message: `${result.affectedRows} student(s) promoted.${skipped ? ` ${skipped} skipped (already at or above Grade ${targetSection.grade_level}).` : ''}`,
+      records,
+      summary: {
+        totalPromoted: Number(counts?.totalPromoted || 0),
+        totalGraduated: Number(counts?.totalGraduated || 0),
+        totalRestored: Number(counts?.totalRestored || 0),
+        totalRecords: Number(counts?.totalRecords || 0),
+      },
+      activeSchoolYear: activeSY,
+      schoolYears,
     });
   } catch (err) {
-    console.error('promoteStudents error:', err);
-    return res.status(500).json({ success: false, message: 'Could not promote students.' });
+    console.error('getPromotionReport error:', err);
+    return res.status(500).json({ success: false, message: 'Could not load promotion & graduation report.' });
   }
 }
 
-/** POST /api/users/graduate  { studentIds: [...] } — marks students graduated and deactivates their login */
-async function graduateStudents(req, res) {
-  const { studentIds } = req.body;
-  if (!Array.isArray(studentIds) || !studentIds.length) {
-    return res.status(400).json({ success: false, message: 'Select at least one student.' });
-  }
+/**
+ * GET /api/users/promotion-report/export
+ * Downloads the filtered Promotion & Graduation Report as an Excel (.xlsx) workbook.
+ */
+async function exportPromotionReport(req, res) {
   try {
-    const placeholders = studentIds.map(() => '?').join(',');
-    const [result] = await pool.query(
-      `UPDATE users SET enrollment_status = 'graduated', is_active = 0 WHERE role = 'student' AND id IN (${placeholders})`,
-      studentIds
-    );
-    return res.json({ success: true, message: `${result.affectedRows} student(s) marked as graduated.` });
-  } catch (err) {
-    console.error('graduateStudents error:', err);
-    return res.status(500).json({ success: false, message: 'Could not graduate students.' });
-  }
-}
+    const records = await queryPromotionReportRows({ ...req.query, limit: 2000 });
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'Mentorae SIS';
+    workbook.created = new Date();
 
-/** POST /api/users/undo-graduate  { studentIds: [...] } — reverses an accidental graduation */
-async function undoGraduateStudents(req, res) {
-  const { studentIds } = req.body;
-  if (!Array.isArray(studentIds) || !studentIds.length) {
-    return res.status(400).json({ success: false, message: 'Select at least one student.' });
-  }
-  try {
-    const placeholders = studentIds.map(() => '?').join(',');
-    const [result] = await pool.query(
-      `UPDATE users SET enrollment_status = 'enrolled', is_active = 1 WHERE role = 'student' AND enrollment_status = 'graduated' AND id IN (${placeholders})`,
-      studentIds
+    const sheet = workbook.addWorksheet('Promotion & Graduation Report', {
+      views: [{ state: 'frozen', ySplit: 4 }],
+    });
+
+    sheet.mergeCells('A1:K1');
+    const titleCell = sheet.getCell('A1');
+    titleCell.value = 'MENTORAE SIS — STUDENT PROMOTION & GRADUATION REPORT';
+    titleCell.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
+    titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF14532D' } };
+    titleCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    sheet.getRow(1).height = 28;
+
+    sheet.mergeCells('A2:K2');
+    const subCell = sheet.getCell('A2');
+    const generatedAt = new Date().toLocaleString('en-PH', { timeZone: 'Asia/Manila' });
+    subCell.value = `Generated on ${generatedAt}  |  Total Records: ${records.length}  |  Processed by Class Advisers`;
+    subCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF334155' } };
+    subCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    sheet.getRow(2).height = 20;
+
+    sheet.addRow([]);
+
+    const headers = [
+      'Date & Time',
+      'School Year',
+      'Student ID',
+      'Student Name',
+      'Action',
+      'Cluster',
+      'From Section',
+      'To Section / Status',
+      'General Average',
+      'Processed By (Adviser)',
+      'Remarks',
+    ];
+    const headerRow = sheet.addRow(headers);
+    headerRow.height = 24;
+    headerRow.eachCell((cell) => {
+      cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF166534' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      };
+    });
+
+    const actionLabels = {
+      promoted: 'Promoted',
+      graduated: 'Graduated',
+      undo_graduated: 'Restored (Undo Graduation)',
+    };
+
+    records.forEach((r, idx) => {
+      const dt = r.createdAt
+        ? new Date(r.createdAt).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })
+        : '—';
+      const row = sheet.addRow([
+        dt,
+        r.schoolYear,
+        r.studentIdNumber,
+        r.studentName,
+        actionLabels[r.action] || r.action,
+        r.strandCode,
+        r.fromSectionLabel,
+        r.toSectionLabel,
+        r.generalAverage !== null ? r.generalAverage.toFixed(2) : 'N/A',
+        r.adviserName,
+        r.remarks || '',
+      ]);
+      const bg = idx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF';
+      row.eachCell((cell) => {
+        cell.font = { name: 'Calibri', size: 10 };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } };
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+          bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+          left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+          right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        };
+      });
+    });
+
+    sheet.columns = [
+      { width: 22 },
+      { width: 15 },
+      { width: 16 },
+      { width: 28 },
+      { width: 22 },
+      { width: 12 },
+      { width: 32 },
+      { width: 32 },
+      { width: 16 },
+      { width: 26 },
+      { width: 30 },
+    ];
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     );
-    return res.json({ success: true, message: `${result.affectedRows} student(s) restored to enrolled.` });
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="Mentorae_Promotion_Graduation_Report_${new Date().toISOString().slice(0, 10)}.xlsx"`
+    );
+    await workbook.xlsx.write(res);
+    return res.end();
   } catch (err) {
-    console.error('undoGraduateStudents error:', err);
-    return res.status(500).json({ success: false, message: 'Could not undo graduation.' });
+    console.error('exportPromotionReport error:', err);
+    return res.status(500).json({ success: false, message: 'Could not export promotion & graduation report.' });
   }
 }
 
@@ -2686,6 +2888,8 @@ module.exports = {
   promoteStudents,
   graduateStudents,
   undoGraduateStudents,
+  getPromotionReport,
+  exportPromotionReport,
   downloadImportTemplate,
   bulkImportStudents,
   resetDefaultPassword,

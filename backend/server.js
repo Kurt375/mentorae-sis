@@ -121,9 +121,13 @@ app.use((req, res, next) => {
 });
 
 const pool = require('./config/db');
+const { ensurePromotionLogsTable } = require('./utils/promotionLogs');
 
-// Ensure grade finalization columns exist on startup
-(async function initGradeFinalizationColumns() {
+// Ensure grade finalization columns and promotion_logs table exist on startup
+(async function initSchemaMigrations() {
+  try {
+    await ensurePromotionLogsTable();
+  } catch (_) {}
   try {
     await pool.query('ALTER TABLE grades ADD COLUMN IF NOT EXISTS is_finalized TINYINT(1) NOT NULL DEFAULT 0');
     await pool.query('ALTER TABLE grades ADD COLUMN IF NOT EXISTS finalized_at TIMESTAMP NULL DEFAULT NULL');

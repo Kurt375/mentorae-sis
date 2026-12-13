@@ -534,7 +534,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     : `<i class="bi bi-person text-secondary small"></i>`}
                         </div>
                         <button type="button" class="btn btn-link p-0 text-dark fw-semibold text-decoration-none student-roster-name-btn text-start" data-id="${student.id}" title="Click to view student details and update official ID photo">
-                            ${student.name} ${student.sectionName && currentSectionId === 'all' ? `<span class="badge bg-light text-secondary border fw-normal micro-text ms-1">${escapeHtml(student.sectionName)}</span>` : ''} <i class="bi bi-info-circle text-muted ms-1 small"></i>
+                            ${student.name} ${student.enrollmentStatus === 'graduated' ? '<span class="badge bg-secondary ms-1 micro-text">Graduated</span>' : ''} ${student.sectionName && currentSectionId === 'all' ? `<span class="badge bg-light text-secondary border fw-normal micro-text ms-1">${escapeHtml(student.sectionName)}</span>` : ''} <i class="bi bi-info-circle text-muted ms-1 small"></i>
                         </button>
                     </div>
                 </td>
@@ -4484,11 +4484,27 @@ document.addEventListener('DOMContentLoaded', async () => {
         const advBanner = document.getElementById('advisoryBanner');
         if (!advBanner) return;
         const activeSec = mySections.find(s => String(s.id) === String(currentSectionId));
+        const btnPromote = document.getElementById('btnAdvisoryPromoteStudents');
+        const btnGraduate = document.getElementById('btnAdvisoryGraduateStudents');
+
         if (activeSec && (activeSec.isAdvisory === 1 || activeSec.isAdvisory === true)) {
             advBanner.classList.remove('d-none');
+            const gradeNum = Number(activeSec.grade_level);
+            const isTeacherRole = user && user.role === 'teacher';
+
+            if (btnPromote) {
+                btnPromote.classList.toggle('d-none', !(isTeacherRole && gradeNum < 12));
+            }
+            if (btnGraduate) {
+                btnGraduate.classList.toggle('d-none', !(isTeacherRole && gradeNum >= 12));
+            }
+
             const txt = document.getElementById('advisoryBannerText');
             if (txt) {
-                txt.textContent = `You are the Class Adviser for Grade ${activeSec.grade_level} - ${activeSec.strandCode || ''} (${activeSec.name}). You can verify student excuse letters and generate DepEd SF9 report cards.`;
+                const progressionNote = isTeacherRole
+                    ? (gradeNum < 12 ? 'promote eligible Grade 11 students to Grade 12, ' : 'mark Grade 12 students as graduated, ')
+                    : '';
+                txt.textContent = `You are the Class Adviser for Grade ${activeSec.grade_level} - ${activeSec.strandCode || ''} (${activeSec.name}). You can ${progressionNote}verify student excuse letters, and generate DepEd SF9 report cards.`;
             }
             const secName = document.getElementById('advisoryBannerSectionName');
             if (secName) {
@@ -4499,6 +4515,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         } else {
             advBanner.classList.add('d-none');
+            if (btnPromote) btnPromote.classList.add('d-none');
+            if (btnGraduate) btnGraduate.classList.add('d-none');
         }
     }
 
@@ -7124,6 +7142,451 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         });
     }
+
+    // =========================================================================
+    // 12B. Adviser-Only Student Promotion & Graduation Manager
+    // =========================================================================
+    const advProgModalEl = document.getElementById('advisoryProgressionModal');
+    const advProgModal = advProgModalEl && typeof bootstrap !== 'undefined' ? new bootstrap.Modal(advProgModalEl) : null;
+    const btnAdvisoryPromoteStudents = document.getElementById('btnAdvisoryPromoteStudents');
+    const btnAdvisoryGraduateStudents = document.getElementById('btnAdvisoryGraduateStudents');
+
+    let advProgState = {
+        mode: 'promote', // 'promote' | 'graduate'
+        section: null,
+        schoolYear: '',
+        students: [],
+        targetSections: [],
+        selectedIds: new Set(),
+        activeFilter: 'all',
+        search: '',
+    };
+
+    function showAdvProgFeedback(message, type = 'success') {
+        const banner = document.getElementById('advProgFeedbackBanner');
+        if (!banner) return;
+        if (!message) {
+            banner.className = 'alert d-none py-2.5 px-3 small mb-3 rounded-3';
+            banner.textContent = '';
+            return;
+        }
+        banner.className = `alert alert-${type} py-2.5 px-3 small mb-3 rounded-3`;
+        banner.innerHTML = `<i class="bi ${type === 'success' ? 'bi-check-circle-fill' : 'bi-exclamation-circle-fill'} me-1.5"></i>${escapeHtml(message)}`;
+    }
+
+    function updateAdvProgSelectionUi() {
+        const countEl = document.getElementById('advProgSelectedCount');
+        if (countEl) countEl.textContent = String(advProgState.selectedIds.size);
+
+        const selectedStudents = advProgState.students.filter(s => advProgState.selectedIds.has(Number(s.id)));
+        const failingSelected = selectedStudents.filter(s => s.academicStatus === 'failing');
+        const noGradesSelected = selectedStudents.filter(s => s.academicStatus === 'no_grades');
+
+        const warnBanner = document.getElementById('advProgWarningBanner');
+        const warnText = document.getElementById('advProgWarningText');
+        if (warnBanner && warnText) {
+            if (advProgState.mode === 'promote' || selectedStudents.some(s => s.enrollmentStatus !== 'graduated')) {
+                const warnings = [];
+                if (failingSelected.length) {
+                    warnings.push(`<strong>${failingSelected.length}</strong> selected student(s) currently have a failing average or failing subject(s) (&lt; 75).`);
+                }
+                if (noGradesSelected.length) {
+                    warnings.push(`<strong>${noGradesSelected.length}</strong> selected student(s) have no encoded grades yet.`);
+                }
+                if (warnings.length) {
+                    warnText.innerHTML = `${warnings.join(' ')} Please double-check their final SF9 records before confirming.`;
+                    warnBanner.classList.remove('d-none');
+                } else {
+                    warnBanner.classList.add('d-none');
+                }
+            } else {
+                warnBanner.classList.add('d-none');
+            }
+        }
+
+        const btnConfirmPromote = document.getElementById('btnConfirmAdvPromote');
+        const btnConfirmGrad = document.getElementById('btnConfirmAdvGraduate');
+        const btnConfirmUndo = document.getElementById('btnConfirmAdvUndoGraduate');
+
+        if (advProgState.mode === 'promote') {
+            if (btnConfirmPromote) {
+                btnConfirmPromote.disabled = selectedStudents.filter(s => s.enrollmentStatus !== 'graduated').length === 0;
+            }
+        } else {
+            const enrolledSel = selectedStudents.filter(s => s.enrollmentStatus !== 'graduated');
+            const gradSel = selectedStudents.filter(s => s.enrollmentStatus === 'graduated');
+            if (btnConfirmGrad) btnConfirmGrad.disabled = enrolledSel.length === 0;
+            if (btnConfirmUndo) btnConfirmUndo.disabled = gradSel.length === 0;
+        }
+    }
+
+    function getFilteredAdvProgStudents() {
+        const q = (advProgState.search || '').trim().toLowerCase();
+        return advProgState.students.filter(s => {
+            if (advProgState.mode === 'promote' && s.enrollmentStatus === 'graduated') return false;
+            if (advProgState.activeFilter === 'passing' && (s.academicStatus !== 'passing' || s.enrollmentStatus === 'graduated')) return false;
+            if (advProgState.activeFilter === 'failing' && (s.academicStatus === 'passing' || s.enrollmentStatus === 'graduated')) return false;
+            if (advProgState.activeFilter === 'graduated' && s.enrollmentStatus !== 'graduated') return false;
+            if (q) {
+                const hay = `${s.name} ${s.idNumber}`.toLowerCase();
+                if (!hay.includes(q)) return false;
+            }
+            return true;
+        });
+    }
+
+    function renderAdvProgTable() {
+        const tbody = document.getElementById('advProgTableBody');
+        const selectAllCb = document.getElementById('advProgSelectAll');
+        if (!tbody) return;
+
+        const visible = getFilteredAdvProgStudents();
+        if (!visible.length) {
+            tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4">No students match the current filter.</td></tr>';
+            if (selectAllCb) selectAllCb.checked = false;
+            updateAdvProgSelectionUi();
+            return;
+        }
+
+        tbody.innerHTML = visible.map(s => {
+            const checked = advProgState.selectedIds.has(Number(s.id)) ? 'checked' : '';
+            const avgDisplay = s.generalAverage !== null && s.generalAverage !== undefined
+                ? `<span class="badge rounded-pill ${s.generalAverage >= 75 ? 'bg-success-subtle text-success border border-success-subtle' : 'bg-danger-subtle text-danger border border-danger-subtle'} px-2.5 py-1 fw-bold">${Number(s.generalAverage).toFixed(2)}</span>`
+                : '<span class="text-muted small">No grades</span>';
+
+            let standingBadge = '<span class="badge bg-secondary-subtle text-secondary">No Grades Yet</span>';
+            if (s.academicStatus === 'passing') {
+                standingBadge = `<span class="badge bg-success-subtle text-success"><i class="bi bi-check-circle-fill me-1"></i>Passing (${s.gradedSubjectsCount} subj)</span>`;
+            } else if (s.academicStatus === 'failing') {
+                standingBadge = `<span class="badge bg-danger-subtle text-danger"><i class="bi bi-exclamation-triangle-fill me-1"></i>Needs Review (${s.failingSubjectsCount} below 75)</span>`;
+            }
+
+            const statusBadge = s.enrollmentStatus === 'graduated'
+                ? '<span class="badge bg-secondary"><i class="bi bi-mortarboard-fill me-1"></i>Graduated</span>'
+                : '<span class="badge bg-success-subtle text-success">Enrolled</span>';
+
+            return `
+                <tr class="${s.enrollmentStatus === 'graduated' ? 'table-light text-muted' : ''}">
+                    <td class="text-center">
+                        <input type="checkbox" class="form-check-input adv-prog-row-cb" value="${s.id}" ${checked}>
+                    </td>
+                    <td class="fw-semibold text-dark">${escapeHtml(s.name)}</td>
+                    <td class="text-secondary">${escapeHtml(s.idNumber || '—')}</td>
+                    <td class="text-center">${avgDisplay}</td>
+                    <td class="text-center">${standingBadge}</td>
+                    <td class="text-center">${statusBadge}</td>
+                </tr>
+            `;
+        }).join('');
+
+        tbody.querySelectorAll('.adv-prog-row-cb').forEach(cb => {
+            cb.addEventListener('change', () => {
+                const sid = Number(cb.value);
+                if (cb.checked) advProgState.selectedIds.add(sid);
+                else advProgState.selectedIds.delete(sid);
+                if (selectAllCb) {
+                    selectAllCb.checked = visible.length > 0 && visible.every(st => advProgState.selectedIds.has(Number(st.id)));
+                }
+                updateAdvProgSelectionUi();
+            });
+        });
+
+        if (selectAllCb) {
+            selectAllCb.checked = visible.length > 0 && visible.every(st => advProgState.selectedIds.has(Number(st.id)));
+        }
+        updateAdvProgSelectionUi();
+    }
+
+    function renderAdvProgSummaryAndControls() {
+        const list = advProgState.students || [];
+        const enrolled = list.filter(s => s.enrollmentStatus !== 'graduated');
+        const graduated = list.filter(s => s.enrollmentStatus === 'graduated');
+        const passing = enrolled.filter(s => s.academicStatus === 'passing');
+        const failing = enrolled.filter(s => s.academicStatus === 'failing');
+        const noGrades = enrolled.filter(s => s.academicStatus === 'no_grades');
+
+        const statTotal = document.getElementById('advProgStatTotal');
+        const statPassing = document.getElementById('advProgStatPassing');
+        const statFailing = document.getElementById('advProgStatFailing');
+        const statFourth = document.getElementById('advProgStatFourth');
+        const statFourthLabel = document.getElementById('advProgStatFourthLabel');
+
+        if (statTotal) statTotal.textContent = String(advProgState.mode === 'promote' ? enrolled.length : list.length);
+        if (statPassing) statPassing.textContent = String(passing.length);
+        if (statFailing) statFailing.textContent = String(failing.length);
+        if (advProgState.mode === 'graduate') {
+            if (statFourthLabel) statFourthLabel.textContent = 'Already Graduated';
+            if (statFourth) statFourth.textContent = String(graduated.length);
+        } else {
+            if (statFourthLabel) statFourthLabel.textContent = 'No Grades Yet';
+            if (statFourth) statFourth.textContent = String(noGrades.length);
+        }
+
+        const isPromote = advProgState.mode === 'promote';
+        document.getElementById('advPromoteControls')?.classList.toggle('d-none', !isPromote);
+        document.getElementById('advGraduateControls')?.classList.toggle('d-none', isPromote);
+        document.getElementById('btnConfirmAdvPromote')?.classList.toggle('d-none', !isPromote);
+        document.getElementById('btnConfirmAdvGraduate')?.classList.toggle('d-none', isPromote);
+        document.getElementById('btnConfirmAdvUndoGraduate')?.classList.toggle('d-none', isPromote);
+        document.getElementById('advProgFilterGraduatedBtn')?.classList.toggle('d-none', isPromote);
+
+        const titleEl = document.getElementById('advProgModalTitle');
+        const subEl = document.getElementById('advProgModalSubtitle');
+        const iconBox = document.getElementById('advProgModalIconBox');
+        const iconEl = document.getElementById('advProgModalIcon');
+        if (titleEl) {
+            titleEl.textContent = isPromote ? 'Promote Advisory Students to Grade 12' : 'Graduate Grade 12 Advisory Students';
+        }
+        if (subEl && advProgState.section) {
+            subEl.textContent = `${advProgState.section.label}  •  S.Y. ${advProgState.schoolYear || ''}`;
+        }
+        if (iconBox && iconEl) {
+            iconBox.className = `rounded-circle d-flex align-items-center justify-content-center flex-shrink-0 ${isPromote ? 'bg-warning text-dark' : 'bg-danger text-white'}`;
+            iconEl.className = `bi ${isPromote ? 'bi-arrow-up-circle-fill' : 'bi-mortarboard-fill'} fs-5`;
+        }
+
+        if (isPromote) {
+            const targetSel = document.getElementById('advTargetSectionSelect');
+            if (targetSel) {
+                const sameStrand = (advProgState.targetSections || []).filter(t => t.sameStrand);
+                const otherStrand = (advProgState.targetSections || []).filter(t => !t.sameStrand);
+                let html = '<option value="">— Select Grade 12 target section —</option>';
+                if (sameStrand.length) {
+                    html += `<optgroup label="Same Cluster — ${escapeHtml(advProgState.section?.strandCode || 'Recommended')}">`;
+                    html += sameStrand.map(t => `<option value="${t.id}">${escapeHtml(t.strandCode)} - Grade ${t.gradeLevel} - ${escapeHtml(t.name)} (${t.enrolledCount} enrolled)</option>`).join('');
+                    html += '</optgroup>';
+                }
+                if (otherStrand.length) {
+                    html += '<optgroup label="Other Clusters (Strand Shift)">';
+                    html += otherStrand.map(t => `<option value="${t.id}">${escapeHtml(t.strandCode)} - Grade ${t.gradeLevel} - ${escapeHtml(t.name)} (${t.enrolledCount} enrolled)</option>`).join('');
+                    html += '</optgroup>';
+                }
+                targetSel.innerHTML = html;
+                if (sameStrand.length === 1) {
+                    targetSel.value = String(sameStrand[0].id);
+                }
+            }
+        }
+    }
+
+    async function loadAdvProgCandidates(mode) {
+        if (!currentSectionId || currentSectionId === 'all') {
+            alert('Please select your specific advisory section first.');
+            return;
+        }
+        advProgState.mode = mode;
+        advProgState.selectedIds = new Set();
+        advProgState.activeFilter = 'all';
+        advProgState.search = '';
+
+        const searchEl = document.getElementById('advProgSearchInput');
+        if (searchEl) searchEl.value = '';
+        const filterBtns = document.querySelectorAll('#advProgFilterGroup button');
+        filterBtns.forEach(b => b.classList.toggle('active', b.dataset.filter === 'all'));
+        showAdvProgFeedback('');
+
+        const tbody = document.getElementById('advProgTableBody');
+        if (tbody) {
+            tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4"><span class="spinner-border spinner-border-sm me-2"></span>Loading advisory students &amp; academic averages...</td></tr>';
+        }
+
+        if (advProgModal) advProgModal.show();
+
+        try {
+            const res = await authedFetch(`/api/classes/advisory/${currentSectionId}/promotion-candidates`, token);
+            if (!res || !res.success) {
+                showAdvProgFeedback(res?.message || 'Could not load advisory promotion data.', 'danger');
+                if (tbody) tbody.innerHTML = '<tr><td colspan="6" class="text-center text-danger py-4">Unable to load students.</td></tr>';
+                return;
+            }
+            advProgState.section = res.section;
+            advProgState.schoolYear = res.schoolYear || '';
+            advProgState.students = res.students || [];
+            advProgState.targetSections = res.targetSections || [];
+
+            renderAdvProgSummaryAndControls();
+            renderAdvProgTable();
+        } catch (err) {
+            console.error('loadAdvProgCandidates error:', err);
+            showAdvProgFeedback('An unexpected error occurred while loading students.', 'danger');
+        }
+    }
+
+    if (btnAdvisoryPromoteStudents) {
+        btnAdvisoryPromoteStudents.addEventListener('click', () => loadAdvProgCandidates('promote'));
+    }
+    if (btnAdvisoryGraduateStudents) {
+        btnAdvisoryGraduateStudents.addEventListener('click', () => loadAdvProgCandidates('graduate'));
+    }
+
+    document.getElementById('advProgSearchInput')?.addEventListener('input', (e) => {
+        advProgState.search = e.target.value || '';
+        renderAdvProgTable();
+    });
+
+    document.querySelectorAll('#advProgFilterGroup button').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('#advProgFilterGroup button').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            advProgState.activeFilter = btn.dataset.filter || 'all';
+            renderAdvProgTable();
+        });
+    });
+
+    document.getElementById('advProgSelectAll')?.addEventListener('change', (e) => {
+        const visible = getFilteredAdvProgStudents();
+        visible.forEach(s => {
+            if (e.target.checked) advProgState.selectedIds.add(Number(s.id));
+            else advProgState.selectedIds.delete(Number(s.id));
+        });
+        renderAdvProgTable();
+    });
+
+    document.getElementById('btnAdvProgSelectPassing')?.addEventListener('click', () => {
+        advProgState.selectedIds = new Set(
+            advProgState.students
+                .filter(s => s.enrollmentStatus !== 'graduated' && s.academicStatus === 'passing')
+                .map(s => Number(s.id))
+        );
+        renderAdvProgTable();
+    });
+
+    document.getElementById('btnAdvProgClearSelection')?.addEventListener('click', () => {
+        advProgState.selectedIds.clear();
+        renderAdvProgTable();
+    });
+
+    document.getElementById('btnConfirmAdvPromote')?.addEventListener('click', async () => {
+        const studentIds = [...advProgState.selectedIds];
+        const targetSel = document.getElementById('advTargetSectionSelect');
+        const targetSectionId = targetSel ? targetSel.value : '';
+        const remarks = document.getElementById('advPromoteRemarksInput')?.value.trim() || '';
+
+        if (!studentIds.length) {
+            alert('Please select at least one student to promote.');
+            return;
+        }
+        if (!targetSectionId) {
+            alert('Please choose a target Grade 12 section.');
+            targetSel?.focus();
+            return;
+        }
+
+        const targetLabel = targetSel.options[targetSel.selectedIndex]?.text || 'selected Grade 12 section';
+        const nonPassingCount = advProgState.students.filter(
+            s => advProgState.selectedIds.has(Number(s.id)) && s.academicStatus !== 'passing'
+        ).length;
+        const extraWarn = nonPassingCount
+            ? `\n\nNote: ${nonPassingCount} selected student(s) currently have failing grades or no encoded grades yet.`
+            : '';
+
+        if (!confirm(`Promote ${studentIds.length} student(s) to ${targetLabel}?${extraWarn}`)) return;
+
+        const btn = document.getElementById('btnConfirmAdvPromote');
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Promoting...';
+
+        try {
+            const res = await authedFetch(`/api/classes/advisory/${currentSectionId}/promote`, token, {
+                method: 'POST',
+                body: JSON.stringify({ studentIds, targetSectionId: Number(targetSectionId), remarks }),
+            });
+            if (res && res.success) {
+                const remarksInput = document.getElementById('advPromoteRemarksInput');
+                if (remarksInput) remarksInput.value = '';
+                await loadAdvProgCandidates('promote');
+                showAdvProgFeedback(res.message || 'Students promoted successfully.', 'success');
+                if (typeof loadRoster === 'function') loadRoster();
+            } else {
+                showAdvProgFeedback(res?.message || 'Could not promote students.', 'danger');
+            }
+        } catch (err) {
+            console.error('promoteAdvisoryStudents error:', err);
+            showAdvProgFeedback('An error occurred while promoting students.', 'danger');
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="bi bi-arrow-up-circle-fill me-1"></i> Promote Selected';
+            updateAdvProgSelectionUi();
+        }
+    });
+
+    document.getElementById('btnConfirmAdvGraduate')?.addEventListener('click', async () => {
+        const studentIds = advProgState.students
+            .filter(s => advProgState.selectedIds.has(Number(s.id)) && s.enrollmentStatus !== 'graduated')
+            .map(s => Number(s.id));
+        const remarks = document.getElementById('advGraduateRemarksInput')?.value.trim() || '';
+
+        if (!studentIds.length) {
+            alert('Please select at least one enrolled Grade 12 student to graduate.');
+            return;
+        }
+        if (!confirm(`Mark ${studentIds.length} Grade 12 student(s) as Graduated? Their student portal logins will be deactivated.`)) return;
+
+        const btn = document.getElementById('btnConfirmAdvGraduate');
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Graduating...';
+
+        try {
+            const res = await authedFetch(`/api/classes/advisory/${currentSectionId}/graduate`, token, {
+                method: 'POST',
+                body: JSON.stringify({ studentIds, remarks }),
+            });
+            if (res && res.success) {
+                const remarksInput = document.getElementById('advGraduateRemarksInput');
+                if (remarksInput) remarksInput.value = '';
+                await loadAdvProgCandidates('graduate');
+                showAdvProgFeedback(res.message || 'Students marked as graduated.', 'success');
+                if (typeof loadRoster === 'function') loadRoster();
+            } else {
+                showAdvProgFeedback(res?.message || 'Could not graduate students.', 'danger');
+            }
+        } catch (err) {
+            console.error('graduateAdvisoryStudents error:', err);
+            showAdvProgFeedback('An error occurred while graduating students.', 'danger');
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="bi bi-mortarboard-fill me-1"></i> Graduate Selected';
+            updateAdvProgSelectionUi();
+        }
+    });
+
+    document.getElementById('btnConfirmAdvUndoGraduate')?.addEventListener('click', async () => {
+        const studentIds = advProgState.students
+            .filter(s => advProgState.selectedIds.has(Number(s.id)) && s.enrollmentStatus === 'graduated')
+            .map(s => Number(s.id));
+        const remarks = document.getElementById('advGraduateRemarksInput')?.value.trim() || '';
+
+        if (!studentIds.length) {
+            alert('Please select at least one graduated student to restore.');
+            return;
+        }
+        if (!confirm(`Restore ${studentIds.length} graduated student(s) back to Enrolled and reactivate their logins?`)) return;
+
+        const btn = document.getElementById('btnConfirmAdvUndoGraduate');
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Restoring...';
+
+        try {
+            const res = await authedFetch(`/api/classes/advisory/${currentSectionId}/undo-graduate`, token, {
+                method: 'POST',
+                body: JSON.stringify({ studentIds, remarks }),
+            });
+            if (res && res.success) {
+                await loadAdvProgCandidates('graduate');
+                showAdvProgFeedback(res.message || 'Students restored to enrolled.', 'success');
+                if (typeof loadRoster === 'function') loadRoster();
+            } else {
+                showAdvProgFeedback(res?.message || 'Could not undo graduation.', 'danger');
+            }
+        } catch (err) {
+            console.error('undoGraduateAdvisoryStudents error:', err);
+            showAdvProgFeedback('An error occurred while restoring students.', 'danger');
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="bi bi-arrow-counterclockwise me-1"></i> Undo Graduation';
+            updateAdvProgSelectionUi();
+        }
+    });
 
     // =========================================================================
     // 13. Initial Bootstrapping

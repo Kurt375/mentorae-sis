@@ -353,6 +353,31 @@ CREATE TABLE IF NOT EXISTS student_topic_progress (
 );
 
 -- ---------------------------------------------------------
+-- STUDENT PROMOTION & GRADUATION AUDIT LOGS (Adviser-Driven)
+-- ---------------------------------------------------------
+CREATE TABLE IF NOT EXISTS promotion_logs (
+  id                 INT AUTO_INCREMENT PRIMARY KEY,
+  student_id         INT NOT NULL,
+  action             ENUM('promoted', 'graduated', 'undo_graduated') NOT NULL,
+  from_section_id    INT NULL,
+  from_section_label VARCHAR(180) NULL,
+  to_section_id      INT NULL,
+  to_section_label   VARCHAR(180) NULL,
+  from_grade_level   TINYINT NULL,
+  to_grade_level     TINYINT NULL,
+  strand_code        VARCHAR(30) NULL,
+  general_average    DECIMAL(5,2) NULL,
+  school_year        VARCHAR(40) NULL,
+  performed_by       INT NOT NULL,
+  remarks            VARCHAR(255) NULL,
+  created_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_promo_student (student_id),
+  INDEX idx_promo_action (action),
+  INDEX idx_promo_sy (school_year),
+  INDEX idx_promo_created (created_at)
+);
+
+-- ---------------------------------------------------------
 -- Seed data: strands, subjects, and the fixed badge catalog
 -- ---------------------------------------------------------
 INSERT INTO strands (code, title, department) VALUES
