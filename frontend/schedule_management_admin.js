@@ -1281,9 +1281,19 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
 
+            const chkReplaceTerm = document.getElementById('chkReplaceTermSchedules');
+            const replaceTermSchedules = chkReplaceTerm ? chkReplaceTerm.checked : false;
             const chkOverride = document.getElementById('chkOverrideSchedules');
             const overrideExisting = chkOverride ? chkOverride.checked : false;
-            if (overrideExisting) {
+
+            if (replaceTermSchedules) {
+                const confirmed = confirm(
+                    'Notice: "Replace existing schedules for imported sections in this term" is enabled.\n\n' +
+                    'Existing schedules for every section found in this file (for the target term) will be cleared and replaced cleanly with this upload.\n\n' +
+                    'Do you want to continue?'
+                );
+                if (!confirmed) return;
+            } else if (overrideExisting) {
                 const confirmed = confirm(
                     'Warning: "Override & reassign existing schedules" is enabled.\n\n' +
                     'Any conflicting time slots currently assigned to other teachers will be overwritten and reassigned to the teachers in this file.\n\n' +
@@ -1377,10 +1387,11 @@ document.addEventListener('DOMContentLoaded', () => {
             const formData = new FormData();
             formData.append('importFile', file);
             formData.append('overrideExisting', overrideExisting ? 'true' : 'false');
+            formData.append('replaceTermSchedules', replaceTermSchedules ? 'true' : 'false');
             formData.append('targetTerm', targetTerm);
 
             try {
-                const res = await fetch(`${window.MENTORAE_CONFIG.API_BASE_URL}/api/schedules/bulk-import?overrideExisting=${overrideExisting ? 'true' : 'false'}&targetTerm=${encodeURIComponent(targetTerm)}&token=${encodeURIComponent(token)}`, {
+                const res = await fetch(`${window.MENTORAE_CONFIG.API_BASE_URL}/api/schedules/bulk-import?overrideExisting=${overrideExisting ? 'true' : 'false'}&replaceTermSchedules=${replaceTermSchedules ? 'true' : 'false'}&targetTerm=${encodeURIComponent(targetTerm)}&token=${encodeURIComponent(token)}`, {
                     method: 'POST',
                     headers: {
                         Authorization: `Bearer ${token}`

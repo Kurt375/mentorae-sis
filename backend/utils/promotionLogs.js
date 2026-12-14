@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const { isNonGradedSubject } = require('./subjectMatcher');
 
 let tableEnsured = false;
 
@@ -60,15 +61,17 @@ async function computeStudentGradeSummaries(studentIds) {
 
   const placeholders = studentIds.map(() => '?').join(',');
   const [rows] = await pool.query(
-    `SELECT student_id, subject_id, ROUND(AVG(average), 2) AS subjAvg
-     FROM grades
-     WHERE student_id IN (${placeholders}) AND average IS NOT NULL
-     GROUP BY student_id, subject_id`,
+    `SELECT g.student_id, g.subject_id, sub.code, sub.name, sub.classification, ROUND(AVG(g.average), 2) AS subjAvg
+     FROM grades g
+     LEFT JOIN subjects sub ON sub.id = g.subject_id
+     WHERE g.student_id IN (${placeholders}) AND g.average IS NOT NULL
+     GROUP BY g.student_id, g.subject_id, sub.code, sub.name, sub.classification`,
     studentIds
   );
 
   const grouped = new Map();
   for (const r of rows) {
+    if (isNonGradedSubject(r)) continue;
     const sid = Number(r.student_id);
     if (!grouped.has(sid)) grouped.set(sid, []);
     grouped.get(sid).push(Number(r.subjAvg));

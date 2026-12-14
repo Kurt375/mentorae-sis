@@ -237,9 +237,12 @@
                             teachers at once.
                             Each teacher must already have a registered Teacher account under User Management (unregistered teachers will not be auto-created).
                         </p>
-                        <div class="alert alert-light border py-2 px-3 small text-muted mb-3 d-flex align-items-center gap-2">
-                            <i class="bi bi-info-circle text-success fs-6"></i>
-                            <span>Supports case-insensitive inputs, combos (e.g. <strong>MWF</strong>, <strong>TTH</strong>, <strong>Mon-Fri</strong>), Excel time cells, and flexible time formats (<strong>07:30 AM</strong>, <strong>7:30 am</strong>, <strong>13:30</strong>).</span>
+                        <div class="alert alert-light border py-2 px-3 small text-muted mb-3 d-flex align-items-start gap-2">
+                            <i class="bi bi-shield-check text-success fs-6 mt-0.5"></i>
+                            <div>
+                                <div>Supports case-insensitive inputs, combos (e.g. <strong>MWF</strong>, <strong>TTH</strong>, <strong>Mon-Fri</strong>), Excel time cells, and flexible time formats (<strong>07:30 AM</strong>, <strong>7:30 am</strong>, <strong>13:30</strong>).</div>
+                                <div class="mt-1"><strong>Strict Curriculum Rules:</strong> Only subjects registered in <strong>Subject Management</strong> are accepted (unregistered or mismatched grade/cluster subjects are skipped). Max <strong>8 graded academic subjects</strong> per section per term (Homeroom Guidance is non-graded).</div>
+                            </div>
                         </div>
                         <div class="d-flex flex-wrap gap-2 mb-3">
                             <a href="#" id="btnDownloadTshsTemplate"
@@ -265,6 +268,15 @@
                         </div>
                         <input type="file" id="bulkScheduleFileInput" accept=".xlsx,.xls,.csv"
                             class="form-control mb-3">
+                        <div class="form-check form-switch mb-2 p-2 bg-light rounded border border-success-subtle">
+                            <input class="form-check-input ms-0 me-2" type="checkbox" id="chkReplaceTermSchedules" role="switch">
+                            <label class="form-check-label text-sm fw-bold text-dark cursor-pointer" for="chkReplaceTermSchedules">
+                                <i class="bi bi-arrow-counterclockwise text-warning me-1"></i> Replace existing schedules for imported sections in this term
+                            </label>
+                            <div class="text-xs text-muted ps-4">
+                                Recommended when uploading a revised timetable. Clears previous schedules for the sections in this file (for the selected term only) before importing so old or moved subjects do not pile up.
+                            </div>
+                        </div>
                         <div class="form-check form-switch mb-3 p-2 bg-light rounded border border-success-subtle">
                             <input class="form-check-input ms-0 me-2" type="checkbox" id="chkOverrideSchedules" role="switch">
                             <label class="form-check-label text-sm fw-bold text-dark cursor-pointer" for="chkOverrideSchedules">
@@ -404,7 +416,7 @@
         <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
         <script src="config.js"></script>
         <script src="session.js"></script>
-        <script src="schedule_management_admin.js"></script>
+        <script src="schedule_management_admin.js?v=20261214-01"></script>
 </body>
 
 </html>

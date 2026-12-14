@@ -3,6 +3,7 @@ const { canViewStudent, teacherTeachesSection, teacherTeachesStudent } = require
 const { classifyRisk, toFeatureVector } = require('../ml/features');
 const riskModel = require('../ml/riskModel');
 const { buildRecommendations, QUIZ_MAX, ACTIVITY_MAX, EXAM_MAX } = require('../ml/prescriptive');
+const { isNonGradedSubject, areSubjectsSimilar } = require('../utils/subjectMatcher');
 
 function transmuteDepEdGrade(initialGrade) {
   const g = parseFloat(initialGrade) || 0;
@@ -584,8 +585,13 @@ async function computeStudentGradePerformance(studentId) {
       }
 
       // If the student's section already has an official timetable for this term,
-      // do not inject unscheduled subjects that have no teacher, schedule, or grades in that term.
-      if (cur.quarter !== 0 && scheduledTerms.has(curTerm)) {
+      // do not inject unscheduled catalog subjects (including quarter = 0) on top of it.
+      if (scheduledTerms.has(curTerm)) {
+        continue;
+      }
+
+      // Homeroom Guidance / Institutional subjects are non-graded; skip injecting them as pending grade cards.
+      if (isNonGradedSubject(cur)) {
         continue;
       }
 
@@ -715,9 +721,15 @@ async function computeStudentGradePerformance(studentId) {
 
   // 2. Scheduled subjects that do not yet have a recorded grade in their scheduled quarter
   for (const sc of scheduledRows) {
+    // Institutional / Non-Academic subjects (e.g., Homeroom Guidance) are non-graded
+    if (isNonGradedSubject(sc)) continue;
+
     const scTerm = normalizeCanonicalTerm(sc.quarter);
     const key = `${sc.subject_id}_${scTerm}`;
-    if (!processedKeys.has(key)) {
+    const alreadyHasSimilarInTerm = grades.some(
+      (g) => g.term === scTerm && (g.subjectId === sc.subject_id || areSubjectsSimilar(g.subject, sc.name).similar)
+    );
+    if (!processedKeys.has(key) && !alreadyHasSimilarInTerm) {
       processedKeys.add(key);
       const wwMax = Number(sc.ww_weight) || 20;
       const ptMax = Number(sc.pt_weight) || 50;
@@ -754,6 +766,9 @@ async function computeStudentGradePerformance(studentId) {
 
   // 3. Curriculum subjects that have no recorded grade in their curriculum term
   for (const cur of curriculumRows) {
+    // Institutional / Non-Academic subjects (e.g., Homeroom Guidance) are non-graded
+    if (isNonGradedSubject(cur)) continue;
+
     const curTerm = quarterToTerm(cur.quarter);
     const isCurSpecialized = (cur.classification || '').toLowerCase().includes('specialized');
 
@@ -761,12 +776,16 @@ async function computeStudentGradePerformance(studentId) {
       continue;
     }
 
-    if (cur.quarter !== 0 && scheduledTerms.has(curTerm)) {
+    // If the section already has an imported timetable for this term, use the schedule as source of truth
+    if (scheduledTerms.has(curTerm)) {
       continue;
     }
 
     const key = `${cur.id}_${curTerm}`;
-    if (!processedKeys.has(key)) {
+    const alreadyHasSimilarInTerm = grades.some(
+      (g) => g.term === curTerm && (g.subjectId === cur.id || areSubjectsSimilar(g.subject, cur.name).similar)
+    );
+    if (!processedKeys.has(key) && !alreadyHasSimilarInTerm) {
       processedKeys.add(key);
       const wwMax = Number(cur.ww_weight) || 20;
       const ptMax = Number(cur.pt_weight) || 50;
@@ -801,8 +820,10 @@ async function computeStudentGradePerformance(studentId) {
     }
   }
 
-  // Calculate GWA strictly from graded subjects with DepEd transmuted grades
-  const gradedSubjects = grades.filter((g) => g.average !== null && !isNaN(Number(g.average)));
+  // Calculate GWA strictly from graded academic subjects (excluding non-graded Institutional / Homeroom Guidance)
+  const gradedSubjects = grades.filter(
+    (g) => !isNonGradedSubject(g) && g.average !== null && !isNaN(Number(g.average))
+  );
   const overall = gradedSubjects.length
     ? (gradedSubjects.reduce((sum, g) => sum + Number(g.average), 0) / gradedSubjects.length).toFixed(1)
     : null;

@@ -4,6 +4,13 @@ const ExcelJS = require('exceljs');
 const path = require('path');
 const fs = require('fs');
 const { getActiveTermConfig } = require('../utils/termUtils');
+const {
+  isNonGradedSubject,
+  areSubjectsSimilar,
+  validateSubjectForSection,
+  resolveStrictSubjectFromCatalog,
+  MAX_ACADEMIC_SUBJECTS_PER_TERM,
+} = require('../utils/subjectMatcher');
 
 const SCHOOL_OPEN = '07:00:00';
 const SCHOOL_CLOSE = '15:30:00';
@@ -893,6 +900,7 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
   const sheetResults = [];
   try {
     const overrideExisting = req.overrideExisting === true;
+    const replaceTermSchedules = req.replaceTermSchedules === true;
     const { currentTerm: systemActiveTerm } = await getActiveTermConfig();
 
     // 1. Fetch DB reference datasets
@@ -903,14 +911,17 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
       FROM sections sec
       JOIN strands st ON st.id = sec.strand_id
     `);
-    const [subjects] = await pool.query("SELECT id, name, code, strand, grade_level, quarter FROM subjects");
+    const [subjects] = await pool.query("SELECT id, name, code, classification, strand, grade_level, quarter FROM subjects");
+    const subjectById = new Map(subjects.map((sub) => [Number(sub.id), sub]));
 
     // Pre-load existing schedules with full metadata
     const [existingSchedules] = await pool.query(`
       SELECT s.id, s.teacher_id, s.subject_id, s.section_id, s.quarter, s.day_of_week, s.start_time, s.end_time,
              CONCAT(u.first_name, ' ', u.last_name) AS teacher_name,
              sec.name AS section_name,
-             sub.name AS subject_name
+             sub.name AS subject_name,
+             sub.code AS subject_code,
+             sub.classification AS subject_classification
       FROM schedules s
       JOIN users u ON u.id = s.teacher_id
       JOIN sections sec ON sec.id = s.section_id
@@ -922,6 +933,97 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
         (s) => `${s.teacher_id}_${s.subject_id}_${s.section_id}_${s.quarter}_${s.day_of_week}_${s.start_time}_${s.end_time}`
       )
     );
+
+    // Track scheduled subjects per (sectionId, term) to enforce 8-subject cap & prevent similar duplicates
+    const sectionTermSubjects = new Map();
+    const clearedSectionTerms = new Set();
+    const sectionTermsToDelete = [];
+
+    function getSecTermKey(secId, q) {
+      return `${secId}::${q}`;
+    }
+
+    function registerSectionTermSubject(secId, q, sub) {
+      if (!sub) return;
+      const key = getSecTermKey(secId, q);
+      if (!sectionTermSubjects.has(key)) sectionTermSubjects.set(key, new Map());
+      sectionTermSubjects.get(key).set(Number(sub.id), {
+        id: Number(sub.id),
+        name: sub.name,
+        code: sub.code || '',
+        nonGraded: isNonGradedSubject(sub),
+      });
+    }
+
+    function getOverlappingSubjectsForSectionTerm(secId, q) {
+      const merged = new Map();
+      for (const [key, subMap] of sectionTermSubjects.entries()) {
+        const [kSec, kTerm] = key.split('::');
+        if (Number(kSec) !== Number(secId)) continue;
+        const termsOverlap = kTerm === 'All Terms' || q === 'All Terms' || kTerm === q;
+        if (!termsOverlap) continue;
+        for (const [sid, meta] of subMap.entries()) {
+          if (!merged.has(sid)) merged.set(sid, meta);
+        }
+      }
+      return merged;
+    }
+
+    function checkSectionSubjectRules(secId, q, subject, sectionObj) {
+      const existingSubs = getOverlappingSubjectsForSectionTerm(secId, q);
+      if (existingSubs.has(Number(subject.id))) {
+        return { ok: true };
+      }
+      // 1. Prevent scheduling a near-duplicate / similar subject alongside an existing one in the same section & term
+      for (const ex of existingSubs.values()) {
+        const sim = areSubjectsSimilar(ex.name, subject.name);
+        if (sim.similar) {
+          return {
+            ok: false,
+            reason: `Similar subject "${ex.name}" (${ex.code}) is already scheduled for ${sectionObj.name} in ${q}. Skipped duplicate "${subject.name}".`,
+          };
+        }
+      }
+      // 2. Enforce max 8 graded academic subjects per section per term (Homeroom Guidance / Institutional excluded)
+      if (!isNonGradedSubject(subject)) {
+        const academicCount = Array.from(existingSubs.values()).filter((x) => !x.nonGraded).length;
+        if (academicCount >= MAX_ACADEMIC_SUBJECTS_PER_TERM) {
+          return {
+            ok: false,
+            reason: `Subject limit reached (${MAX_ACADEMIC_SUBJECTS_PER_TERM} graded academic subjects max per term) for ${sectionObj.name} (${q}). Skipped "${subject.name}".`,
+          };
+        }
+      }
+      return { ok: true };
+    }
+
+    function clearExistingSectionTermInMemory(secId, q) {
+      const stKey = getSecTermKey(secId, q);
+      if (clearedSectionTerms.has(stKey)) return;
+      clearedSectionTerms.add(stKey);
+      sectionTermsToDelete.push({ sectionId: Number(secId), quarter: q });
+
+      // Remove from sectionTermSubjects
+      sectionTermSubjects.delete(stKey);
+
+      // Remove matching slots from teacherDaySlots & sectionDaySlots
+      for (const [k, arr] of teacherDaySlots.entries()) {
+        const filtered = arr.filter((sl) => !(Number(sl.secId) === Number(secId) && sl.quarter === q && sl.schedId != null));
+        teacherDaySlots.set(k, filtered);
+      }
+      for (const [k, arr] of sectionDaySlots.entries()) {
+        const filtered = arr.filter((sl) => !(Number(sl.secId) === Number(secId) && sl.quarter === q && sl.schedId != null));
+        sectionDaySlots.set(k, filtered);
+      }
+
+      // Remove from existingSchedSet
+      for (const sKey of Array.from(existingSchedSet)) {
+        const parts = sKey.split('_');
+        if (Number(parts[2]) === Number(secId) && parts[3] === q) {
+          existingSchedSet.delete(sKey);
+        }
+      }
+    }
 
     // In-memory conflict checker index (O(1) lookups, zero DB round-trips in loop)
     const teacherDaySlots = new Map();
@@ -969,6 +1071,13 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
         s.section_name,
         s.subject_name
       );
+      const subObj = subjectById.get(Number(s.subject_id)) || {
+        id: s.subject_id,
+        name: s.subject_name,
+        code: s.subject_code,
+        classification: s.subject_classification,
+      };
+      registerSectionTermSubject(s.section_id, s.quarter, subObj);
     });
 
     function findSlotConflicts(tId, secId, d, sTime, eTime, q) {
@@ -1033,11 +1142,23 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
     });
 
     const sectionMap = new Map();
+    const sectionNameCounts = new Map();
     sections.forEach((s) => {
-      const key1 = `${s.strand_code} ${s.grade_level} - ${s.name}`.toLowerCase().replace(/\s+/g, ' ').trim();
-      const key2 = `${s.name}`.toLowerCase().replace(/\s+/g, ' ').trim();
-      sectionMap.set(key1, s);
-      sectionMap.set(key2, s);
+      const nm = `${s.name}`.toLowerCase().replace(/\s+/g, ' ').trim();
+      sectionNameCounts.set(nm, (sectionNameCounts.get(nm) || 0) + 1);
+    });
+    sections.forEach((s) => {
+      const nm = `${s.name}`.toLowerCase().replace(/\s+/g, ' ').trim();
+      const keyFull = `${s.strand_code} ${s.grade_level} - ${s.name}`.toLowerCase().replace(/\s+/g, ' ').trim();
+      const keyGradeName = `${s.grade_level}::${nm}`;
+      const keyStrandGradeName = `${String(s.strand_code || '').toLowerCase()}::${s.grade_level}::${nm}`;
+      sectionMap.set(keyFull, s);
+      sectionMap.set(keyGradeName, s);
+      sectionMap.set(keyStrandGradeName, s);
+      // Only map by bare section name when it is unique across Grade 11 and Grade 12
+      if (sectionNameCounts.get(nm) === 1) {
+        sectionMap.set(nm, s);
+      }
     });
 
     function resolveRegisteredTeacher(teacherRawName, sheetName) {
@@ -1072,14 +1193,20 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
     async function getOrCreateSection(sectionRaw) {
       let str = String(sectionRaw || '').replace(/\s+/g, ' ').trim();
       if (!str) return null;
-      if (str.includes('&')) str = str.split('&')[0].trim();
+
+      // Only split on '&' if it joins two distinct strand/grade section expressions (e.g. "STEM 11 - A & STEM 11 - B"),
+      // NOT when '&' is part of a section name like "Arts & Social Sciences 1" or "A&SS 1".
+      if (/\s*&\s*(?:[A-Z]{2,}\s*\d{2})\b/i.test(str)) {
+        str = str.split(/\s*&\s*(?=[A-Z]{2,}\s*\d{2}\b)/i)[0].trim();
+      }
 
       const key = str.toLowerCase();
       if (sectionMap.has(key)) return sectionMap.get(key);
 
       const m = str.match(/^([A-Z&]+)?\s*(\d{2})?\s*[-–]?\s*(.+)$/i);
       let strandCode = m && m[1] ? m[1].toUpperCase() : '';
-      let grade = m && m[2] ? parseInt(m[2], 10) : 11;
+      const parsedGrade = m && m[2] ? parseInt(m[2], 10) : null;
+      let grade = parsedGrade || 11;
       let secName = m && m[3] ? m[3].trim() : str;
 
       if (secName.toLowerCase().includes('buisness')) secName = secName.replace(/buisness/i, 'Business');
@@ -1087,30 +1214,45 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
       if (secName.toLowerCase() === 'a&ss 1') secName = 'Arts & Social Sciences 1';
       if (secName.toLowerCase() === 'a&ss 2') secName = 'Arts & Social Sciences 2';
 
-      for (const [k, s] of sectionMap.entries()) {
-        if (s.name.toLowerCase() === secName.toLowerCase() && (!grade || s.grade_level === grade)) {
-          sectionMap.set(key, s);
-          return s;
-        }
+      const normSecName = secName.toLowerCase().replace(/\s+/g, ' ').trim();
+      const strandGradeKey = strandCode ? `${strandCode.toLowerCase()}::${grade}::${normSecName}` : '';
+      const gradeNameKey = `${grade}::${normSecName}`;
+
+      if (strandGradeKey && sectionMap.has(strandGradeKey)) {
+        return sectionMap.get(strandGradeKey);
+      }
+      if (parsedGrade && sectionMap.has(gradeNameKey)) {
+        return sectionMap.get(gradeNameKey);
+      }
+
+      // Search loaded sections with strict grade_level + optional strand match
+      const matchedExisting = sections.find((s) => {
+        const nameMatch = s.name.toLowerCase().trim() === normSecName;
+        const gradeMatch = !parsedGrade || Number(s.grade_level) === parsedGrade;
+        const strandMatch = !strandCode || String(s.strand_code || '').toUpperCase() === strandCode;
+        return nameMatch && gradeMatch && strandMatch;
+      });
+      if (matchedExisting) {
+        sectionMap.set(key, matchedExisting);
+        return matchedExisting;
       }
 
       let targetStrand = strands.find((st) => st.code.toUpperCase() === strandCode);
       if (!targetStrand) {
-        if (str.toUpperCase().includes('ALS')) targetStrand = strands.find((st) => st.code === 'TVL') || strands[0];
-        else if (str.toUpperCase().includes('HUMANITIES')) targetStrand = strands.find((st) => st.code === 'ASSH') || strands[0];
+        if (str.toUpperCase().includes('ALS')) targetStrand = strands.find((st) => st.code === 'ALS' || st.code === 'TVL') || strands[0];
+        else if (str.toUpperCase().includes('HUMANITIES') || str.toUpperCase().includes('ARTS')) targetStrand = strands.find((st) => st.code === 'ASSH') || strands[0];
         else targetStrand = strands[0];
       }
 
-      // Check existing in DB before insert to prevent duplicate key constraint
+      // Check existing in DB by name + grade_level (+ strand_id) before insert
       const [existingSec] = await pool.query(
-        'SELECT id, name, grade_level, strand_id FROM sections WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1',
-        [secName]
+        'SELECT sec.id, sec.name, sec.grade_level, sec.strand_id, st.code AS strand_code FROM sections sec JOIN strands st ON st.id = sec.strand_id WHERE LOWER(TRIM(sec.name)) = LOWER(?) AND sec.grade_level = ? LIMIT 1',
+        [secName, grade]
       );
       if (existingSec.length > 0) {
         const found = existingSec[0];
-        found.strand_code = targetStrand ? targetStrand.code : '';
         sectionMap.set(key, found);
-        sectionMap.set(secName.toLowerCase(), found);
+        sectionMap.set(`${found.grade_level}::${found.name.toLowerCase().trim()}`, found);
         return found;
       }
 
@@ -1130,82 +1272,14 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
 
       sections.push(newSec);
       sectionMap.set(key, newSec);
-      sectionMap.set(secName.toLowerCase(), newSec);
+      sectionMap.set(`${grade}::${normSecName}`, newSec);
       sectionMap.set(`${targetStrand.code} ${grade} - ${secName}`.toLowerCase(), newSec);
       return newSec;
     }
 
-    function resolveSubject(raw) {
-      if (!raw) return null;
-      function clean(s) {
-        return String(s || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
-      }
-      const rawClean = clean(raw);
-      let found = subjects.find((s) => clean(s.name) === rawClean || clean(s.code) === rawClean);
-      if (found) return found;
-
-      const aliases = {
-        creativecomposition: 'Creative Composition 1',
-        creativecomposition1: 'Creative Composition 1',
-        creativecomposition2: 'Creative Composition 2',
-        phlippinegovernance: 'Philippine Governance',
-        philippinegovernance: 'Philippine Governance',
-        introductiontothephilosophy: 'Introduction to the Philosophy of the Human Person',
-        introductiontothephiliosophyofthehumanperson: 'Introduction to the Philosophy of the Human Person',
-        lifeandcareerskills: 'Life and Career Skills',
-        peandhealth: 'Physical Education and Health',
-        peandhealth1: 'Physical Education and Health',
-        peandhealth2: 'Physical Education and Health 2',
-        communityengagementsolidarityandcititzenship: 'Community Engagement, Solidarity, and Citizenship',
-        fundamentalsofaccountancybusinessandmanagement2: 'Fundamentals of Accountancy, Business and Management 2',
-        bakeryoperationsncii: 'Bakery Operation NC II',
-        bakeryoperationncii: 'Bakery Operation NC II',
-        cookeryncii: 'Cookery',
-        cookery: 'Cookery',
-        bio1: 'Biology 1',
-        bio2: 'Biology 2',
-        bio3: 'Biology 3',
-        finmath1: 'Finite Mathematics 1',
-        finmath2: 'Finite Mathematics 2',
-        precalc: 'Pre-Calculus',
-        effcomm: 'Effective Communication',
-        mabkom: 'Mabisang Komunikasyon',
-        genmath: 'General Mathematics',
-        gensci: 'General Science',
-        pklp: 'Pag-aaral ng Kasaysayan at Lipunang Pilipino',
-        iom: 'Introduction to Organization and Management',
-        contempmarketing: 'Contemporary Marketing',
-        basicaccounting: 'Business 1 - Basic Accounting',
-        bus1: 'Business 1 - Basic Accounting',
-      };
-
-      if (aliases[rawClean]) {
-        const target = clean(aliases[rawClean]);
-        found = subjects.find((s) => clean(s.name) === target);
-        if (found) return found;
-      }
-
-      found = subjects.find((s) => {
-        const sc = clean(s.name);
-        return (sc.length >= 6 && rawClean.includes(sc)) || (rawClean.length >= 6 && sc.includes(rawClean));
-      });
-      if (found) return found;
-
-      let best = null;
-      let maxScore = 0;
-      subjects.forEach((s) => {
-        const sc = clean(s.name);
-        let common = 0;
-        for (let i = 0; i < Math.min(sc.length, rawClean.length); i++) {
-          if (sc[i] === rawClean[i]) common++;
-        }
-        if (common > maxScore && common >= 6) {
-          maxScore = common;
-          best = s;
-        }
-      });
-
-      return best;
+    function resolveSubject(raw, targetSection) {
+      const { subject } = resolveStrictSubjectFromCatalog(raw, subjects, targetSection);
+      return subject;
     }
 
     const schedulesToInsert = [];
@@ -1426,22 +1500,38 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
 
             const timeFmt = `${formatTime12(slotTime.startTime)} – ${formatTime12(slotTime.endTime)}`;
 
-            const subject = resolveSubject(subjectName);
-            if (!subject) {
-              sheetWarnings.push(`Subject "${subjectName}" on ${day} (${timeFmt}) not found in official curriculum. Skipped.`);
-              continue;
-            }
-
             const section = await getOrCreateSection(sectionName);
             if (!section) {
-              sheetWarnings.push(`Section "${sectionName}" for "${subject.name}" on ${day} (${timeFmt}) could not be resolved. Skipped.`);
+              sheetWarnings.push(`Section "${sectionName}" for "${subjectName}" on ${day} (${timeFmt}) could not be resolved. Skipped.`);
               continue;
             }
             if (section.isNew) newSectionsCount++;
 
+            const subject = resolveSubject(subjectName, section);
+            if (!subject) {
+              sheetWarnings.push(`Subject "${subjectName}" on ${day} (${timeFmt}) is not registered in Admin Subject Management. Add it first before importing. Skipped.`);
+              continue;
+            }
+
+            const secCompat = validateSubjectForSection(subject, section);
+            if (!secCompat.valid) {
+              sheetWarnings.push(`${secCompat.reason} (${day} ${timeFmt}) Skipped.`);
+              continue;
+            }
+
+            if (replaceTermSchedules) {
+              clearExistingSectionTermInMemory(section.id, term);
+            }
+
             const schedKey = `${teacher.id}_${subject.id}_${section.id}_${term}_${day}_${slotTime.startTime}_${slotTime.endTime}`;
             if (existingSchedSet.has(schedKey)) {
               sheetUnchanged++;
+              continue;
+            }
+
+            const subjectRule = checkSectionSubjectRules(section.id, term, subject, section);
+            if (!subjectRule.ok) {
+              sheetWarnings.push(`${subjectRule.reason} (${day} ${timeFmt})`);
               continue;
             }
 
@@ -1479,6 +1569,7 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
                   const prevName = prev.teacherName || 'previous teacher';
                   prev.teacherName = `${teacher.first_name} ${teacher.last_name}`;
                   prev.subjectName = subject.name;
+                  registerSectionTermSubject(section.id, term, subject);
 
                   sheetChanges.push(`Reassigned: ${subject.name} | ${section.name} (${day} ${timeFmt}) from ${prevName} to ${teacher.first_name} ${teacher.last_name}`);
                   sheetReassigned++;
@@ -1502,6 +1593,7 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
                   const prevSubName = prev.subjectName || 'previous subject';
                   prev.subId = subject.id;
                   prev.subjectName = subject.name;
+                  registerSectionTermSubject(section.id, term, subject);
                   sheetChanges.push(`Updated Subject: ${section.name} (${day} ${timeFmt}) updated from ${prevSubName} to ${subject.name}`);
                   sheetReassigned++;
                   continue;
@@ -1530,6 +1622,7 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
               subject.name
             );
             existingSchedSet.add(schedKey);
+            registerSectionTermSubject(section.id, term, subject);
             schedulesToInsert.push([
               teacher.id,
               subject.id,
@@ -1588,6 +1681,16 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
           changes: [],
           warnings: [`Sheet "${sheetName}" could not be completed: ${sheetErr.message}`],
         });
+      }
+    }
+
+    // If replaceTermSchedules is enabled and we have valid entries, clear old schedules for touched (section, term) pairs first
+    if (replaceTermSchedules && sectionTermsToDelete.length > 0 && schedulesToInsert.length > 0) {
+      for (const pair of sectionTermsToDelete) {
+        await pool.query(
+          'DELETE FROM schedules WHERE section_id = ? AND quarter = ?',
+          [pair.sectionId, pair.quarter]
+        );
       }
     }
 
@@ -1703,19 +1806,87 @@ async function importTabularSchedules(workbook, req, res) {
   }
 
   const overrideExisting = req.overrideExisting === true;
+  const replaceTermSchedules = req.replaceTermSchedules === true;
   const { currentTerm: systemActiveTerm } = await getActiveTermConfig();
   const explicitTerm = req.body.targetTerm || req.query.targetTerm;
+
+  const [catalogSubjects] = await pool.query(
+    'SELECT id, name, code, classification, strand, grade_level, quarter FROM subjects'
+  );
+  const catalogById = new Map(catalogSubjects.map((sub) => [Number(sub.id), sub]));
 
   const [existingSchedules] = await pool.query(`
     SELECT s.id, s.teacher_id, s.section_id, s.subject_id, s.quarter, s.day_of_week, s.start_time, s.end_time,
            CONCAT(u.first_name, ' ', u.last_name) AS teacher_name,
            sec.name AS section_name,
-           sub.name AS subject_name
+           sub.name AS subject_name,
+           sub.code AS subject_code,
+           sub.classification AS subject_classification
     FROM schedules s
     JOIN users u ON u.id = s.teacher_id
     JOIN sections sec ON sec.id = s.section_id
     JOIN subjects sub ON sub.id = s.subject_id
   `);
+
+  const sectionTermSubjects = new Map();
+  const clearedSectionTerms = new Set();
+
+  function registerTabSecTermSubject(secId, q, sub) {
+    if (!sub) return;
+    const key = `${secId}::${q}`;
+    if (!sectionTermSubjects.has(key)) sectionTermSubjects.set(key, new Map());
+    sectionTermSubjects.get(key).set(Number(sub.id), {
+      id: Number(sub.id),
+      name: sub.name,
+      code: sub.code || '',
+      nonGraded: isNonGradedSubject(sub),
+    });
+  }
+
+  function checkTabSectionSubjectRules(secId, q, subject, sectionObj) {
+    const merged = new Map();
+    for (const [key, subMap] of sectionTermSubjects.entries()) {
+      const [kSec, kTerm] = key.split('::');
+      if (Number(kSec) !== Number(secId)) continue;
+      if (!(kTerm === 'All Terms' || q === 'All Terms' || kTerm === q)) continue;
+      for (const [sid, meta] of subMap.entries()) {
+        if (!merged.has(sid)) merged.set(sid, meta);
+      }
+    }
+    if (merged.has(Number(subject.id))) return { ok: true };
+    for (const ex of merged.values()) {
+      if (areSubjectsSimilar(ex.name, subject.name).similar) {
+        return {
+          ok: false,
+          reason: `Similar subject "${ex.name}" (${ex.code}) is already scheduled for ${sectionObj.name} in ${q}. Skipped duplicate "${subject.name}".`,
+        };
+      }
+    }
+    if (!isNonGradedSubject(subject)) {
+      const academicCount = Array.from(merged.values()).filter((x) => !x.nonGraded).length;
+      if (academicCount >= MAX_ACADEMIC_SUBJECTS_PER_TERM) {
+        return {
+          ok: false,
+          reason: `Subject limit reached (${MAX_ACADEMIC_SUBJECTS_PER_TERM} graded academic subjects max per term) for ${sectionObj.name} (${q}). Skipped "${subject.name}".`,
+        };
+      }
+    }
+    return { ok: true };
+  }
+
+  async function clearTabSectionTermIfNeeded(secId, q) {
+    const key = `${secId}::${q}`;
+    if (clearedSectionTerms.has(key)) return;
+    clearedSectionTerms.add(key);
+    await pool.query('DELETE FROM schedules WHERE section_id = ? AND quarter = ?', [secId, q]);
+    sectionTermSubjects.delete(key);
+    for (const [k, arr] of teacherDaySlots.entries()) {
+      teacherDaySlots.set(k, arr.filter((sl) => !(Number(sl.secId) === Number(secId) && sl.quarter === q && sl.schedId != null)));
+    }
+    for (const [k, arr] of sectionDaySlots.entries()) {
+      sectionDaySlots.set(k, arr.filter((sl) => !(Number(sl.secId) === Number(secId) && sl.quarter === q && sl.schedId != null)));
+    }
+  }
 
   const teacherDaySlots = new Map();
   const sectionDaySlots = new Map();
@@ -1762,6 +1933,13 @@ async function importTabularSchedules(workbook, req, res) {
       s.section_name,
       s.subject_name
     );
+    const subObj = catalogById.get(Number(s.subject_id)) || {
+      id: s.subject_id,
+      name: s.subject_name,
+      code: s.subject_code,
+      classification: s.subject_classification,
+    };
+    registerTabSecTermSubject(s.section_id, s.quarter, subObj);
   });
 
   function checkSlotConflictFast(tId, secId, d, sTime, eTime, q) {
@@ -1873,22 +2051,6 @@ async function importTabularSchedules(workbook, req, res) {
     }
     const teacher = teachers[0];
 
-    const cleanSubject = subjectInput.replace(/\s+/g, ' ').trim();
-    const [subjects] = await pool.query(
-      'SELECT id, name FROM subjects WHERE LOWER(TRIM(name)) = LOWER(?) OR LOWER(TRIM(code)) = LOWER(?)',
-      [cleanSubject, cleanSubject]
-    );
-    if (!subjects.length) {
-      results.push({
-        row: rowNum,
-        name: rowLabel,
-        status: 'error',
-        message: `Subject "${subjectInput}" does not exist. Check spelling or create the subject first.`,
-      });
-      continue;
-    }
-    const subject = subjects[0];
-
     let section = null;
     const cleanStrand = strandCode.replace(/\s+/g, ' ').trim();
     const cleanSection = sectionName.replace(/\s+/g, ' ').trim();
@@ -1928,7 +2090,7 @@ async function importTabularSchedules(workbook, req, res) {
             row: rowNum,
             name: rowLabel,
             status: 'error',
-            message: `Section "${sectionName}" exists in multiple strands/grades. Please specify the correct Strand Code (e.g. STEM, HUMSS, ABM).`,
+            message: `Section "${sectionName}" exists in multiple strands/grades. Please specify the correct Strand Code and Grade Level.`,
           });
           continue;
         }
@@ -1940,7 +2102,30 @@ async function importTabularSchedules(workbook, req, res) {
         row: rowNum,
         name: rowLabel,
         status: 'error',
-        message: `Section "${strandCode ? strandCode + ' - ' : ''}${sectionName}" was not found. Please verify the section name and strand code.`,
+        message: `Section "${strandCode ? strandCode + ' - ' : ''}${sectionName}" was not found. Please verify the section name, grade level, and cluster.`,
+      });
+      continue;
+    }
+
+    const cleanSubject = subjectInput.replace(/\s+/g, ' ').trim();
+    const { subject } = resolveStrictSubjectFromCatalog(cleanSubject, catalogSubjects, section);
+    if (!subject) {
+      results.push({
+        row: rowNum,
+        name: rowLabel,
+        status: 'error',
+        message: `Subject "${subjectInput}" is not registered in Admin Subject Management. Add it first before importing.`,
+      });
+      continue;
+    }
+
+    const secCompat = validateSubjectForSection(subject, section);
+    if (!secCompat.valid) {
+      results.push({
+        row: rowNum,
+        name: rowLabel,
+        status: 'error',
+        message: secCompat.reason,
       });
       continue;
     }
@@ -1984,6 +2169,21 @@ async function importTabularSchedules(workbook, req, res) {
       continue;
     }
 
+    if (replaceTermSchedules) {
+      await clearTabSectionTermIfNeeded(section.id, term);
+    }
+
+    const tabSubjectRule = checkTabSectionSubjectRules(section.id, term, subject, section);
+    if (!tabSubjectRule.ok) {
+      results.push({
+        row: rowNum,
+        name: rowLabel,
+        status: 'error',
+        message: tabSubjectRule.reason,
+      });
+      continue;
+    }
+
     let rowCreatedCount = 0;
     let rowReassignedCount = 0;
     let rowUnchangedCount = 0;
@@ -2020,6 +2220,7 @@ async function importTabularSchedules(workbook, req, res) {
           conflict.slot.subjectName = subject.name;
 
           rowChanges.push(`Reassigned on ${day} (${formatTime12(startTime)}–${formatTime12(endTime)}) from ${prevName} to ${teacher.first_name} ${teacher.last_name}`);
+          registerTabSecTermSubject(section.id, term, subject);
           rowReassignedCount++;
           totalEntriesReassigned++;
           continue;
@@ -2047,6 +2248,7 @@ async function importTabularSchedules(workbook, req, res) {
         'INSERT INTO schedules (teacher_id, subject_id, section_id, quarter, day_of_week, start_time, end_time) VALUES (?, ?, ?, ?, ?, ?, ?)',
         [teacher.id, subject.id, section.id, term, day, startTime, endTime]
       );
+      registerTabSecTermSubject(section.id, term, subject);
       rowCreatedCount++;
       totalEntriesCreated++;
     }
@@ -2115,7 +2317,15 @@ async function bulkImportSchedules(req, res) {
     req.query.overrideExisting === 'true' ||
     req.query.overrideExisting === '1'
   );
+  const replaceTermSchedules = (
+    req.body.replaceTermSchedules === 'true' ||
+    req.body.replaceTermSchedules === true ||
+    req.body.replaceTermSchedules === '1' ||
+    req.query.replaceTermSchedules === 'true' ||
+    req.query.replaceTermSchedules === '1'
+  );
   req.overrideExisting = overrideExisting;
+  req.replaceTermSchedules = replaceTermSchedules;
 
   let workbook;
   try {

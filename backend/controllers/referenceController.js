@@ -1,6 +1,10 @@
 const pool = require('../config/db');
 const cache = require('../utils/cache');
 const { convertOfficeToPdf } = require('../utils/documentConverter');
+const {
+  findDuplicateOrSimilarSubject,
+  areSubjectsSimilar,
+} = require('../utils/subjectMatcher');
 
 const CURRICULUM_SUBJECTS = [
   // ===================== GRADE 11 =====================
@@ -429,13 +433,25 @@ async function createSubject(req, res) {
     const pt = pt_weight != null ? Number(pt_weight) : (ptWeight != null ? Number(ptWeight) : 50);
     const qa = qa_weight != null ? Number(qa_weight) : (qaWeight != null ? Number(qaWeight) : 30);
 
-    // If subject with given ID, code, or name already exists, update it
-    let targetId = id;
-    if (!targetId) {
-      const [existing] = await pool.query('SELECT id FROM subjects WHERE code = ? OR name = ? LIMIT 1', [code.trim(), name.trim()]);
-      if (existing.length > 0) targetId = existing[0].id;
+    // Check for duplicate or near-identical subject in Admin Subject Management
+    const [existingAll] = await pool.query(
+      'SELECT id, code, name, classification, grade_level, strand, strand_section FROM subjects'
+    );
+    const dupCheck = findDuplicateOrSimilarSubject(
+      { code: code.trim(), name: name.trim(), grade_level, strand: str },
+      existingAll,
+      id || null
+    );
+    if (dupCheck.conflict) {
+      return res.status(409).json({
+        success: false,
+        duplicate: true,
+        existingSubject: { id: dupCheck.existing.id, code: dupCheck.existing.code, name: dupCheck.existing.name },
+        message: dupCheck.message,
+      });
     }
 
+    let targetId = id || null;
     let newSubjectId = targetId || null;
     if (targetId) {
       await pool.query(
@@ -519,6 +535,28 @@ async function updateSubject(req, res) {
     const ww = ww_weight != null ? Number(ww_weight) : (wwWeight != null ? Number(wwWeight) : 20);
     const pt = pt_weight != null ? Number(pt_weight) : (ptWeight != null ? Number(ptWeight) : 50);
     const qa = qa_weight != null ? Number(qa_weight) : (qaWeight != null ? Number(qaWeight) : 30);
+
+    // Prevent renaming/updating into a duplicate or similar subject
+    const [existingAllForUpdate] = await pool.query(
+      'SELECT id, code, name, classification, grade_level, strand, strand_section FROM subjects'
+    );
+    const dupCheckUpdate = findDuplicateOrSimilarSubject(
+      { code: code.trim(), name: name.trim(), grade_level, strand: str },
+      existingAllForUpdate,
+      subjectId || null
+    );
+    if (dupCheckUpdate.conflict) {
+      return res.status(409).json({
+        success: false,
+        duplicate: true,
+        existingSubject: {
+          id: dupCheckUpdate.existing.id,
+          code: dupCheckUpdate.existing.code,
+          name: dupCheckUpdate.existing.name,
+        },
+        message: dupCheckUpdate.message,
+      });
+    }
 
     // 1. Try update by ID
     let updated = false;
@@ -825,8 +863,14 @@ async function getMyEnrolledSubjects(req, res) {
     });
 
     // 6. Filter subjects enrolled for THIS TERM
-    const enrolledSubjects = allSubjectRows.filter(r => {
-      if (scheduledSubjectIds.includes(r.id)) return true;
+    // Source-of-truth rule: if the student's section has an imported/assigned timetable
+    // for the active term, show ONLY those scheduled subjects (plus any already-graded ones
+    // in this term) rather than merging extra unscheduled catalog subjects on top.
+    const hasOfficialSchedule = scheduledSubjectIds.length > 0;
+    const rawMatchedSubjects = allSubjectRows.filter(r => {
+      if (hasOfficialSchedule) {
+        return scheduledSubjectIds.includes(r.id);
+      }
 
       const subGrade = r.grade_level != null ? Number(r.grade_level) : 11;
       const subStrand = (r.strand || '').toUpperCase();
@@ -844,7 +888,18 @@ async function getMyEnrolledSubjects(req, res) {
 
       // Term match: 0 means All Terms (year-round), activeTermNum means current term
       return subQuarter === 0 || subQuarter === activeTermNum;
-    }).map(r => {
+    });
+
+    // Deduplicate canonically equivalent subjects (e.g., HRGUIDE vs HRG11)
+    const dedupedSubjects = [];
+    for (const r of rawMatchedSubjects) {
+      const alreadyHasSimilar = dedupedSubjects.some(
+        (ex) => ex.id === r.id || areSubjectsSimilar(ex.name, r.name).similar
+      );
+      if (!alreadyHasSimilar) dedupedSubjects.push(r);
+    }
+
+    const enrolledSubjects = dedupedSubjects.map(r => {
       let cat = r.classification || 'Core Subject';
       if (cat === 'Core') cat = 'Core Subject';
       else if (cat === 'Applied') cat = 'Applied Subject';
