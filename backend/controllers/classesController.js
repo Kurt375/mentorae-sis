@@ -777,16 +777,25 @@ async function getAdvisoryPromotionCandidates(req, res) {
     );
 
     const studentIds = studentRows.map((s) => s.id);
-    const gradeSummaries = await computeStudentGradeSummaries(studentIds);
+    const sectionGradeNum = Number(section.grade_level);
+    const gradeSummaries = await computeStudentGradeSummaries(studentIds, sectionGradeNum);
 
     const students = studentRows.map((s) => {
       const g = gradeSummaries.get(Number(s.id)) || {
         generalAverage: null,
         gradedSubjectsCount: 0,
         failingSubjectsCount: 0,
+        gradedTerms: [],
+        missingTerms: ['1st Term', '2nd Term', '3rd Term'],
+        hasAllRequiredTerms: false,
         academicStatus: 'no_grades',
       };
       const fullName = `${s.lastName}, ${s.firstName}${s.middleInitial ? ' ' + s.middleInitial + '.' : ''}`;
+      const isEnrolled = (s.enrollmentStatus || 'enrolled') !== 'graduated';
+      const eligibleForPromotion = sectionGradeNum < 12 ? (isEnrolled && Boolean(g.hasAllRequiredTerms)) : isEnrolled;
+      const ineligibleReason = !g.hasAllRequiredTerms
+        ? `Cannot promote: no recorded grades yet for ${g.missingTerms.join(', ')}.`
+        : null;
       return {
         id: s.id,
         idNumber: s.idNumber,
@@ -796,6 +805,11 @@ async function getAdvisoryPromotionCandidates(req, res) {
         generalAverage: g.generalAverage,
         gradedSubjectsCount: g.gradedSubjectsCount,
         failingSubjectsCount: g.failingSubjectsCount,
+        gradedTerms: g.gradedTerms || [],
+        missingTerms: g.missingTerms || [],
+        hasAllRequiredTerms: Boolean(g.hasAllRequiredTerms),
+        eligibleForPromotion,
+        ineligibleReason,
         academicStatus: g.academicStatus,
       };
     });
@@ -901,25 +915,56 @@ async function promoteAdvisoryStudents(req, res) {
 
     const placeholders = cleanIds.map(() => '?').join(',');
     const [candidates] = await pool.query(
-      `SELECT id, enrollment_status
+      `SELECT id, first_name, last_name, enrollment_status
        FROM users
        WHERE role = 'student' AND section_id = ? AND id IN (${placeholders})`,
       [sectionId, ...cleanIds]
     );
 
-    const eligibleIds = candidates
-      .filter((c) => c.enrollment_status !== 'graduated')
-      .map((c) => Number(c.id));
-    const skipped = cleanIds.length - eligibleIds.length;
+    const enrolledCandidates = candidates.filter((c) => c.enrollment_status !== 'graduated');
+    const enrolledIds = enrolledCandidates.map((c) => Number(c.id));
 
-    if (!eligibleIds.length) {
+    if (!enrolledIds.length) {
       return res.status(400).json({
         success: false,
         message: 'None of the selected students belong to this advisory section or are eligible for promotion.',
       });
     }
 
-    const gradeSummaries = await computeStudentGradeSummaries(eligibleIds);
+    const gradeSummaries = await computeStudentGradeSummaries(enrolledIds, Number(sourceSection.grade_level));
+
+    // Hard promotion restriction: student MUST have recorded grades in all 3 terms (1st Term, 2nd Term, 3rd Term)
+    const eligibleIds = [];
+    const blockedIncomplete = [];
+    for (const c of enrolledCandidates) {
+      const sid = Number(c.id);
+      const summary = gradeSummaries.get(sid);
+      if (!summary || !summary.hasAllRequiredTerms) {
+        const missing = summary && summary.missingTerms && summary.missingTerms.length
+          ? summary.missingTerms.join(', ')
+          : '1st Term, 2nd Term, 3rd Term';
+        blockedIncomplete.push({
+          id: sid,
+          name: `${c.first_name || ''} ${c.last_name || ''}`.trim(),
+          missingTerms: summary ? summary.missingTerms : ['1st Term', '2nd Term', '3rd Term'],
+          detail: `${`${c.first_name || ''} ${c.last_name || ''}`.trim()} (missing ${missing})`,
+        });
+      } else {
+        eligibleIds.push(sid);
+      }
+    }
+
+    if (!eligibleIds.length) {
+      const preview = blockedIncomplete.slice(0, 3).map((b) => b.detail).join('; ');
+      const extra = blockedIncomplete.length > 3 ? ` and ${blockedIncomplete.length - 3} more` : '';
+      return res.status(400).json({
+        success: false,
+        blockedIncomplete,
+        message: `Promotion blocked: Students cannot be promoted to Grade ${targetSection.grade_level} while missing grades in any term (1st, 2nd, and 3rd Term are all required). Incomplete: ${preview}${extra}.`,
+      });
+    }
+
+    const skipped = cleanIds.length - eligibleIds.length;
     const schoolYear = await getActiveSchoolYear();
     const fromLabel = formatSectionLabel(sourceSection);
     const toLabel = formatSectionLabel(targetSection);
@@ -967,11 +1012,16 @@ async function promoteAdvisoryStudents(req, res) {
       await pool.query('INSERT INTO activity_log (student_id, description) VALUES ?', [actValues]);
     } catch (_) {}
 
+    const blockedNote = blockedIncomplete.length
+      ? ` ${blockedIncomplete.length} blocked due to missing term grade(s).`
+      : (skipped ? ` ${skipped} skipped.` : '');
+
     return res.json({
       success: true,
       promotedCount: result.affectedRows,
       skippedCount: skipped,
-      message: `${result.affectedRows} student(s) promoted to ${toLabel}.${skipped ? ` ${skipped} skipped.` : ''}`,
+      blockedIncomplete,
+      message: `${result.affectedRows} student(s) promoted to ${toLabel}.${blockedNote}`,
     });
   } catch (err) {
     console.error('promoteAdvisoryStudents error:', err);
@@ -1046,7 +1096,7 @@ async function graduateAdvisoryStudents(req, res) {
       });
     }
 
-    const gradeSummaries = await computeStudentGradeSummaries(eligibleIds);
+    const gradeSummaries = await computeStudentGradeSummaries(eligibleIds, Number(sourceSection.grade_level));
     const schoolYear = await getActiveSchoolYear();
     const fromLabel = formatSectionLabel(sourceSection);
     const cleanRemarks = remarks ? String(remarks).trim().slice(0, 255) : null;
@@ -1160,7 +1210,7 @@ async function undoGraduateAdvisoryStudents(req, res) {
       });
     }
 
-    const gradeSummaries = await computeStudentGradeSummaries(eligibleIds);
+    const gradeSummaries = await computeStudentGradeSummaries(eligibleIds, Number(sourceSection.grade_level));
     const schoolYear = await getActiveSchoolYear();
     const secLabel = formatSectionLabel(sourceSection);
     const cleanRemarks = remarks ? String(remarks).trim().slice(0, 255) : null;

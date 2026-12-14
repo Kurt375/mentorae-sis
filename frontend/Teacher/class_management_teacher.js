@@ -7235,6 +7235,26 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
+    function isStudentSelectableInProgModal(s) {
+        if (advProgState.mode === 'promote') {
+            return s.enrollmentStatus !== 'graduated' && Boolean(s.hasAllRequiredTerms);
+        }
+        return true;
+    }
+
+    function renderTermChips(gradedTerms) {
+        const set = new Set(Array.isArray(gradedTerms) ? gradedTerms : []);
+        const defs = [
+            { key: '1st Term', short: 'T1' },
+            { key: '2nd Term', short: 'T2' },
+            { key: '3rd Term', short: 'T3' },
+        ];
+        return `<div class="d-flex justify-content-center gap-1 mt-1">` + defs.map((d) => {
+            const ok = set.has(d.key);
+            return `<span class="badge rounded-pill ${ok ? 'bg-success-subtle text-success border border-success-subtle' : 'bg-light text-muted border'}" style="font-size: 0.65rem;" title="${d.key}: ${ok ? 'Has grades' : 'No grade yet'}">${d.short} ${ok ? '✓' : '—'}</span>`;
+        }).join('') + `</div>`;
+    }
+
     function renderAdvProgTable() {
         const tbody = document.getElementById('advProgTableBody');
         const selectAllCb = document.getElementById('advProgSelectAll');
@@ -7248,16 +7268,25 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
+        const selectableVisible = visible.filter(isStudentSelectableInProgModal);
+
         tbody.innerHTML = visible.map(s => {
-            const checked = advProgState.selectedIds.has(Number(s.id)) ? 'checked' : '';
+            const selectable = isStudentSelectableInProgModal(s);
+            const checked = selectable && advProgState.selectedIds.has(Number(s.id)) ? 'checked' : '';
+            const disabledAttr = selectable ? '' : `disabled title="${escapeHtml(s.ineligibleReason || 'Missing grades in one or more terms')}"`;
             const avgDisplay = s.generalAverage !== null && s.generalAverage !== undefined
                 ? `<span class="badge rounded-pill ${s.generalAverage >= 75 ? 'bg-success-subtle text-success border border-success-subtle' : 'bg-danger-subtle text-danger border border-danger-subtle'} px-2.5 py-1 fw-bold">${Number(s.generalAverage).toFixed(2)}</span>`
                 : '<span class="text-muted small">No grades</span>';
 
             let standingBadge = '<span class="badge bg-secondary-subtle text-secondary">No Grades Yet</span>';
-            if (s.academicStatus === 'passing') {
+            if (advProgState.mode === 'promote' && !s.hasAllRequiredTerms) {
+                const missTxt = Array.isArray(s.missingTerms) && s.missingTerms.length
+                    ? `Missing ${s.missingTerms.join(', ')}`
+                    : 'Incomplete Terms';
+                standingBadge = `<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle"><i class="bi bi-lock-fill me-1"></i>${escapeHtml(missTxt)}</span>`;
+            } else if (s.academicStatus === 'passing') {
                 standingBadge = `<span class="badge bg-success-subtle text-success"><i class="bi bi-check-circle-fill me-1"></i>Passing (${s.gradedSubjectsCount} subj)</span>`;
-            } else if (s.academicStatus === 'failing') {
+            } else if (s.academicStatus === 'failing' || s.failingSubjectsCount > 0) {
                 standingBadge = `<span class="badge bg-danger-subtle text-danger"><i class="bi bi-exclamation-triangle-fill me-1"></i>Needs Review (${s.failingSubjectsCount} below 75)</span>`;
             }
 
@@ -7265,15 +7294,20 @@ document.addEventListener('DOMContentLoaded', async () => {
                 ? '<span class="badge bg-secondary"><i class="bi bi-mortarboard-fill me-1"></i>Graduated</span>'
                 : '<span class="badge bg-success-subtle text-success">Enrolled</span>';
 
+            const rowMuted = s.enrollmentStatus === 'graduated' || !selectable;
+
             return `
-                <tr class="${s.enrollmentStatus === 'graduated' ? 'table-light text-muted' : ''}">
+                <tr class="${rowMuted ? 'table-light text-muted' : ''}">
                     <td class="text-center">
-                        <input type="checkbox" class="form-check-input adv-prog-row-cb" value="${s.id}" ${checked}>
+                        <input type="checkbox" class="form-check-input adv-prog-row-cb" value="${s.id}" ${checked} ${disabledAttr}>
                     </td>
-                    <td class="fw-semibold text-dark">${escapeHtml(s.name)}</td>
+                    <td class="fw-semibold ${rowMuted ? 'text-secondary' : 'text-dark'}">${escapeHtml(s.name)}</td>
                     <td class="text-secondary">${escapeHtml(s.idNumber || '—')}</td>
                     <td class="text-center">${avgDisplay}</td>
-                    <td class="text-center">${standingBadge}</td>
+                    <td class="text-center">
+                        ${standingBadge}
+                        ${renderTermChips(s.gradedTerms)}
+                    </td>
                     <td class="text-center">${statusBadge}</td>
                 </tr>
             `;
@@ -7285,14 +7319,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (cb.checked) advProgState.selectedIds.add(sid);
                 else advProgState.selectedIds.delete(sid);
                 if (selectAllCb) {
-                    selectAllCb.checked = visible.length > 0 && visible.every(st => advProgState.selectedIds.has(Number(st.id)));
+                    selectAllCb.checked = selectableVisible.length > 0 && selectableVisible.every(st => advProgState.selectedIds.has(Number(st.id)));
                 }
                 updateAdvProgSelectionUi();
             });
         });
 
         if (selectAllCb) {
-            selectAllCb.checked = visible.length > 0 && visible.every(st => advProgState.selectedIds.has(Number(st.id)));
+            selectAllCb.disabled = selectableVisible.length === 0;
+            selectAllCb.checked = selectableVisible.length > 0 && selectableVisible.every(st => advProgState.selectedIds.has(Number(st.id)));
         }
         updateAdvProgSelectionUi();
     }
@@ -7303,7 +7338,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const graduated = list.filter(s => s.enrollmentStatus === 'graduated');
         const passing = enrolled.filter(s => s.academicStatus === 'passing');
         const failing = enrolled.filter(s => s.academicStatus === 'failing');
-        const noGrades = enrolled.filter(s => s.academicStatus === 'no_grades');
+        const incompleteTerms = enrolled.filter(s => !s.hasAllRequiredTerms);
 
         const statTotal = document.getElementById('advProgStatTotal');
         const statPassing = document.getElementById('advProgStatPassing');
@@ -7318,8 +7353,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (statFourthLabel) statFourthLabel.textContent = 'Already Graduated';
             if (statFourth) statFourth.textContent = String(graduated.length);
         } else {
-            if (statFourthLabel) statFourthLabel.textContent = 'No Grades Yet';
-            if (statFourth) statFourth.textContent = String(noGrades.length);
+            if (statFourthLabel) statFourthLabel.textContent = 'Incomplete Terms (Locked)';
+            if (statFourth) statFourth.textContent = String(incompleteTerms.length);
         }
 
         const isPromote = advProgState.mode === 'promote';
@@ -7434,7 +7469,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     document.getElementById('advProgSelectAll')?.addEventListener('change', (e) => {
-        const visible = getFilteredAdvProgStudents();
+        const visible = getFilteredAdvProgStudents().filter(isStudentSelectableInProgModal);
         visible.forEach(s => {
             if (e.target.checked) advProgState.selectedIds.add(Number(s.id));
             else advProgState.selectedIds.delete(Number(s.id));
@@ -7445,7 +7480,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('btnAdvProgSelectPassing')?.addEventListener('click', () => {
         advProgState.selectedIds = new Set(
             advProgState.students
-                .filter(s => s.enrollmentStatus !== 'graduated' && s.academicStatus === 'passing')
+                .filter(s => isStudentSelectableInProgModal(s) && s.academicStatus === 'passing')
                 .map(s => Number(s.id))
         );
         renderAdvProgTable();
