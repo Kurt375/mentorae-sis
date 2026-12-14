@@ -64,6 +64,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     let currentTermFilter = '1st Term';
     let currentSearchQuery = '';
+    let selectedGradeLevel = null;
     let filterControlsWired = false;
 
     let gaugeLineChartInstance = null;
@@ -72,10 +73,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     // =========================================================================
     // 3. FETCH STUDENT GRADES FROM BACKEND
     // =========================================================================
-    async function loadStudentGrades() {
+    async function loadStudentGrades(gradeLevelOverride = null) {
         const listContainer = document.getElementById('subjectGradesList');
+        const queryGrade = gradeLevelOverride != null ? gradeLevelOverride : selectedGradeLevel;
+        const url = queryGrade ? `${API_BASE}/api/grades/mine?gradeLevel=${encodeURIComponent(queryGrade)}` : `${API_BASE}/api/grades/mine`;
         try {
-            const res = await fetch(`${API_BASE}/api/grades/mine`, {
+            const res = await fetch(url, {
                 headers: {
                     'Authorization': `Bearer ${token}`,
                     'Content-Type': 'application/json'
@@ -92,8 +95,28 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             gradeState = data;
+            selectedGradeLevel = data.viewingGradeLevel || data.currentGradeLevel || null;
+
+            // Populate Grade Level Switcher if the student has records across multiple grade levels (e.g. promoted G11 -> G12)
+            const glGroup = document.getElementById('gradeLevelFilterGroup');
+            const glSelect = document.getElementById('gradeLevelFilterSelect');
+            if (glGroup && glSelect) {
+                const avail = Array.isArray(data.availableGradeLevels) ? data.availableGradeLevels : [];
+                if (avail.length > 1) {
+                    const curGl = Number(data.currentGradeLevel || 12);
+                    glSelect.innerHTML = avail.map((gl) => {
+                        const label = Number(gl) === curGl ? `Grade ${gl} (Current)` : `Grade ${gl} (History)`;
+                        return `<option value="${gl}">${label}</option>`;
+                    }).join('');
+                    glSelect.value = String(selectedGradeLevel);
+                    glGroup.classList.remove('d-none');
+                } else {
+                    glGroup.classList.add('d-none');
+                }
+            }
+
             const termSelect = document.getElementById('termFilterSelect');
-            if (data.activeTerm) {
+            if (!filterControlsWired && data.activeTerm) {
                 currentTermFilter = data.activeTerm;
                 if (termSelect) {
                     termSelect.value = currentTermFilter;
@@ -127,9 +150,20 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (filterControlsWired) return;
         filterControlsWired = true;
 
+        const gradeLevelSelect = document.getElementById('gradeLevelFilterSelect');
         const termSelect = document.getElementById('termFilterSelect');
         const searchInput = document.getElementById('subjectSearchInput');
         const clearBtn = document.getElementById('clearSubjectSearchBtn');
+
+        if (gradeLevelSelect) {
+            gradeLevelSelect.addEventListener('change', (e) => {
+                const gl = Number(e.target.value);
+                if (gl) {
+                    selectedGradeLevel = gl;
+                    loadStudentGrades(gl);
+                }
+            });
+        }
 
         if (termSelect) {
             termSelect.addEventListener('change', (e) => {

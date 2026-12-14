@@ -428,7 +428,7 @@ async function saveGrade(req, res) {
 }
 
 /** Shared helper: build full student grade performance and analytics */
-async function computeStudentGradePerformance(studentId) {
+async function computeStudentGradePerformance(studentId, options = {}) {
   // Student profile, section, strand, and adviser info
   const [studentRows] = await pool.query(
     `SELECT u.id, u.id_number, u.first_name, u.middle_initial, u.last_name,
@@ -445,6 +445,13 @@ async function computeStudentGradePerformance(studentId) {
     [studentId]
   );
   const s = studentRows[0] || {};
+  const currentGradeLevel = Number(s.gradeLevel) || 11;
+  const requestedGradeLevel = options.gradeLevel ? Number(options.gradeLevel) : null;
+  const viewingGradeLevel =
+    requestedGradeLevel && (requestedGradeLevel === 11 || requestedGradeLevel === 12)
+      ? requestedGradeLevel
+      : currentGradeLevel;
+  const isHistoricalView = viewingGradeLevel !== currentGradeLevel;
 
   // Rank in class section based on badge points
   let rank = 1;
@@ -484,11 +491,11 @@ async function computeStudentGradePerformance(studentId) {
   if (canonicalTerm.includes('3')) termNum = 3;
   if (canonicalTerm.includes('4')) termNum = 4;
 
-  // 1. Scheduled subjects for student's section (each subject has its assigned teacher)
-  const [scheduledRows] = s.section_id
+  // 1. Scheduled subjects for student's section (only when viewing current grade level)
+  const [rawScheduledRows] = s.section_id && !isHistoricalView
     ? await pool.query(
         `SELECT sc.subject_id, sc.teacher_id, CONCAT(t.first_name, ' ', t.last_name) AS teacherName,
-                sub.id, sub.code, sub.name, sub.classification, sc.quarter,
+                sub.id, sub.code, sub.name, sub.classification, sub.grade_level AS subjectGradeLevel, sc.quarter,
                 COALESCE(sub.ww_weight, 20.00) AS ww_weight,
                 COALESCE(sub.pt_weight, 50.00) AS pt_weight,
                 COALESCE(sub.qa_weight, 30.00) AS qa_weight
@@ -500,6 +507,11 @@ async function computeStudentGradePerformance(studentId) {
       )
     : [[]];
 
+  const scheduledRows = rawScheduledRows.filter((sc) => {
+    const g = sc.subjectGradeLevel != null ? Number(sc.subjectGradeLevel) : 0;
+    return g === 0 || g === viewingGradeLevel;
+  });
+
   function quarterToTerm(quarterNum) {
     const q = Number(quarterNum);
     if (q === 1) return '1st Term';
@@ -509,30 +521,32 @@ async function computeStudentGradePerformance(studentId) {
     return '1st Term';
   }
 
-  // 2. Curriculum subjects for student's grade level, strand, and section across all terms
-  const [curriculumRows] = await pool.query(
-    `SELECT DISTINCT sub.id, sub.code, sub.name, sub.classification, sub.grade_level, sub.quarter, sub.strand, sub.strand_section,
-            COALESCE(sub.ww_weight, 20.00) AS ww_weight,
-            COALESCE(sub.pt_weight, 50.00) AS pt_weight,
-            COALESCE(sub.qa_weight, 30.00) AS qa_weight
-     FROM subjects sub
-     WHERE (sub.grade_level = ? OR (sub.grade_level = 0 AND sub.classification != 'Specialized Subject'))
-       AND ((sub.strand IN ('Common', 'ALL') AND sub.classification != 'Specialized Subject') OR sub.strand = ?)
-       AND (
-         sub.strand_section IS NULL 
-         OR sub.strand_section = '' 
-         OR sub.strand_section = 'All Sections' 
-         OR sub.strand_section = CONCAT(?, ' ', ?)
-         OR sub.strand_section LIKE CONCAT('%', ?, '%')
-       )
-     ORDER BY sub.quarter ASC, sub.name ASC`,
-    [s.gradeLevel || 11, s.strandCode || 'STEM', s.strandCode || 'STEM', s.gradeLevel || 11, s.sectionName || '']
-  );
+  // 2. Curriculum subjects for student's current grade level, strand, and section (skipped for historical view)
+  const [curriculumRows] = !isHistoricalView
+    ? await pool.query(
+        `SELECT DISTINCT sub.id, sub.code, sub.name, sub.classification, sub.grade_level, sub.quarter, sub.strand, sub.strand_section,
+                COALESCE(sub.ww_weight, 20.00) AS ww_weight,
+                COALESCE(sub.pt_weight, 50.00) AS pt_weight,
+                COALESCE(sub.qa_weight, 30.00) AS qa_weight
+         FROM subjects sub
+         WHERE (sub.grade_level = ? OR (sub.grade_level = 0 AND sub.classification != 'Specialized Subject'))
+           AND ((sub.strand IN ('Common', 'ALL') AND sub.classification != 'Specialized Subject') OR sub.strand = ?)
+           AND (
+             sub.strand_section IS NULL 
+             OR sub.strand_section = '' 
+             OR sub.strand_section = 'All Sections' 
+             OR sub.strand_section = CONCAT(?, ' ', ?)
+             OR sub.strand_section LIKE CONCAT('%', ?, '%')
+           )
+         ORDER BY sub.quarter ASC, sub.name ASC`,
+        [viewingGradeLevel, s.strandCode || 'STEM', s.strandCode || 'STEM', viewingGradeLevel, s.sectionName || '']
+      )
+    : [[]];
 
-  // 3. Existing recorded grades for student
-  const [rows] = await pool.query(
+  // 3. Existing recorded grades for student (fetch all to detect available historical grade levels, then filter cleanly)
+  const [allGradeRows] = await pool.query(
     `SELECT g.id AS gradeId, g.subject_id AS subjectId, sub.code AS subjectCode, sub.name AS subject,
-            sub.classification,
+            sub.classification, sub.grade_level AS subjectGradeLevel,
             COALESCE(sub.ww_weight, 20.00) AS ww_weight,
             COALESCE(sub.pt_weight, 50.00) AS pt_weight,
             COALESCE(sub.qa_weight, 30.00) AS qa_weight,
@@ -546,6 +560,23 @@ async function computeStudentGradePerformance(studentId) {
      ORDER BY g.updated_at DESC`,
     [studentId]
   );
+
+  // Determine which grade levels this student has records for (e.g., [12, 11] for a promoted Grade 12 student)
+  const gradeLevelSet = new Set([currentGradeLevel]);
+  for (const gr of allGradeRows) {
+    const gl = gr.subjectGradeLevel != null ? Number(gr.subjectGradeLevel) : 0;
+    if (gl === 11 || gl === 12) gradeLevelSet.add(gl);
+  }
+  const availableGradeLevels = Array.from(gradeLevelSet).sort((a, b) => b - a);
+
+  // Filter recorded grades strictly to the viewed grade level so Grade 11 history never mixes into Grade 12
+  const rows = allGradeRows.filter((gr) => {
+    const gl = gr.subjectGradeLevel != null ? Number(gr.subjectGradeLevel) : 0;
+    if (isHistoricalView) {
+      return gl === viewingGradeLevel;
+    }
+    return gl === 0 || gl === viewingGradeLevel;
+  });
 
   // Merge subjects to show all real enrolled/curriculum/scheduled subjects
   const subjectsMap = new Map();
@@ -929,6 +960,10 @@ async function computeStudentGradePerformance(studentId) {
   return {
     student: studentMeta,
     activeTerm: canonicalTerm,
+    currentGradeLevel,
+    viewingGradeLevel,
+    availableGradeLevels,
+    isHistoricalView,
     overallGrade: overall,
     overallRemarks: overall ? getRemarks(Number(overall)) : 'No grades yet',
     totalSubjects: grades.length,
@@ -942,10 +977,10 @@ async function computeStudentGradePerformance(studentId) {
   };
 }
 
-/** GET /api/grades/mine — student's own grades across all subjects/terms */
+/** GET /api/grades/mine — student's own grades across all subjects/terms (filtered by gradeLevel, defaults to current) */
 async function getMyGrades(req, res) {
   try {
-    const data = await computeStudentGradePerformance(req.user.id);
+    const data = await computeStudentGradePerformance(req.user.id, { gradeLevel: req.query.gradeLevel });
     return res.json({ success: true, ...data });
   } catch (err) {
     console.error('getMyGrades error:', err);
@@ -962,7 +997,7 @@ async function getStudentGrades(req, res) {
       if (!gate.ok) return res.status(gate.status).json({ success: false, message: gate.message });
     }
 
-    const data = await computeStudentGradePerformance(studentId);
+    const data = await computeStudentGradePerformance(studentId, { gradeLevel: req.query.gradeLevel });
     return res.json({ success: true, ...data });
   } catch (err) {
     console.error('getStudentGrades error:', err);
