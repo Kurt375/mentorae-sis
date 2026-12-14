@@ -1277,8 +1277,8 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
       return newSec;
     }
 
-    function resolveSubject(raw, targetSection) {
-      const { subject } = resolveStrictSubjectFromCatalog(raw, subjects, targetSection);
+    function resolveSubject(raw, targetSection, targetTerm) {
+      const { subject } = resolveStrictSubjectFromCatalog(raw, subjects, targetSection, targetTerm);
       return subject;
     }
 
@@ -1507,13 +1507,13 @@ async function importTshsTeacherProgramGrid(workbook, req, res) {
             }
             if (section.isNew) newSectionsCount++;
 
-            const subject = resolveSubject(subjectName, section);
+            const subject = resolveSubject(subjectName, section, term);
             if (!subject) {
               sheetWarnings.push(`Subject "${subjectName}" on ${day} (${timeFmt}) is not registered in Admin Subject Management. Add it first before importing. Skipped.`);
               continue;
             }
 
-            const secCompat = validateSubjectForSection(subject, section);
+            const secCompat = validateSubjectForSection(subject, section, term);
             if (!secCompat.valid) {
               sheetWarnings.push(`${secCompat.reason} (${day} ${timeFmt}) Skipped.`);
               continue;
@@ -2107,8 +2107,12 @@ async function importTabularSchedules(workbook, req, res) {
       continue;
     }
 
+    const term = (explicitTerm && explicitTerm !== 'auto')
+      ? parseTerm(explicitTerm, systemActiveTerm || '2nd Term')
+      : parseTerm(termRaw || (req.file && req.file.originalname), systemActiveTerm || '2nd Term');
+
     const cleanSubject = subjectInput.replace(/\s+/g, ' ').trim();
-    const { subject } = resolveStrictSubjectFromCatalog(cleanSubject, catalogSubjects, section);
+    const { subject } = resolveStrictSubjectFromCatalog(cleanSubject, catalogSubjects, section, term);
     if (!subject) {
       results.push({
         row: rowNum,
@@ -2119,7 +2123,7 @@ async function importTabularSchedules(workbook, req, res) {
       continue;
     }
 
-    const secCompat = validateSubjectForSection(subject, section);
+    const secCompat = validateSubjectForSection(subject, section, term);
     if (!secCompat.valid) {
       results.push({
         row: rowNum,
@@ -2130,9 +2134,6 @@ async function importTabularSchedules(workbook, req, res) {
       continue;
     }
 
-    const term = (explicitTerm && explicitTerm !== 'auto')
-      ? parseTerm(explicitTerm, systemActiveTerm || '2nd Term')
-      : parseTerm(termRaw || (req.file && req.file.originalname), systemActiveTerm || '2nd Term');
     const startTime = parseTime(startTimeRaw);
     const endTime = parseTime(endTimeRaw);
     if (!startTime || !endTime) {

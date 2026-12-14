@@ -307,10 +307,32 @@ function findDuplicateOrSimilarSubject(candidate, existingSubjects, excludeId = 
   return { conflict: false };
 }
 
+function parseTermNumber(termStr) {
+  if (termStr == null) return 0;
+  if (typeof termStr === 'number') return termStr;
+  const s = String(termStr).trim().toLowerCase();
+  if (!s || s.includes('all')) return 0;
+  if (/\b(1st|first|1)\b/.test(s) || s.startsWith('1')) return 1;
+  if (/\b(2nd|second|2)\b/.test(s) || s.startsWith('2')) return 2;
+  if (/\b(3rd|third|3)\b/.test(s) || s.startsWith('3')) return 3;
+  if (/\b(4th|fourth|4)\b/.test(s) || s.startsWith('4')) return 4;
+  return 0;
+}
+
+function formatTermNumberLabel(num) {
+  const n = Number(num);
+  if (n === 1) return '1st Term';
+  if (n === 2) return '2nd Term';
+  if (n === 3) return '3rd Term';
+  if (n === 4) return '4th Term';
+  return 'All Terms';
+}
+
 /**
- * Validates that a registered subject is compatible with a target section's grade level and cluster.
+ * Validates that a registered subject is compatible with a target section's grade level,
+ * cluster, and (when provided) target academic term.
  */
-function validateSubjectForSection(subject, section) {
+function validateSubjectForSection(subject, section, targetTerm = null) {
   if (!subject || !section) return { valid: true };
   if (isNonGradedSubject(subject)) return { valid: true };
 
@@ -333,6 +355,18 @@ function validateSubjectForSection(subject, section) {
     };
   }
 
+  // Term-Match Guard: block importing a term-specific subject (e.g. 2nd Term) into a different term (e.g. 1st Term)
+  if (targetTerm) {
+    const targetTermNum = parseTermNumber(targetTerm);
+    const subTermNum = subject.quarter != null ? Number(subject.quarter) : 0;
+    if (targetTermNum > 0 && subTermNum > 0 && subTermNum !== targetTermNum) {
+      return {
+        valid: false,
+        reason: `Subject "${subject.name}" (${subject.code}) is assigned to ${formatTermNumberLabel(subTermNum)} in Subject Management and cannot be imported into ${formatTermNumberLabel(targetTermNum)}.`,
+      };
+    }
+  }
+
   return { valid: true };
 }
 
@@ -340,7 +374,7 @@ function validateSubjectForSection(subject, section) {
  * Strictly resolves a raw subject string from a bulk schedule upload against ONLY the
  * subjects registered in Admin Subject Management. Never guesses unrelated subjects.
  */
-function resolveStrictSubjectFromCatalog(rawInput, catalogSubjects, targetSection = null) {
+function resolveStrictSubjectFromCatalog(rawInput, catalogSubjects, targetSection = null, targetTerm = null) {
   if (!rawInput || !Array.isArray(catalogSubjects) || !catalogSubjects.length) {
     return { subject: null, matchType: null };
   }
@@ -350,27 +384,27 @@ function resolveStrictSubjectFromCatalog(rawInput, catalogSubjects, targetSectio
 
   const rawCompact = compactAlphaNum(rawTrim);
   const rawNorm = normalizeSubjectName(rawTrim);
+  const targetTermNum = parseTermNumber(targetTerm);
 
   function pickBestCandidate(matches) {
     if (!matches.length) return null;
-    if (matches.length === 1 || !targetSection) return matches[0];
-    // Prefer exact grade + strand match for the target section
-    const compatible = matches.filter((m) => validateSubjectForSection(m, targetSection).valid);
-    if (compatible.length) {
-      const secGrade = Number(targetSection.grade_level || 0);
-      const secStrand = String(targetSection.strand_code || targetSection.strandCode || '').toUpperCase();
-      compatible.sort((a, b) => {
-        const scoreA =
-          (Number(a.grade_level) === secGrade ? 2 : 0) +
-          (String(a.strand || '').toUpperCase() === secStrand ? 2 : 0);
-        const scoreB =
-          (Number(b.grade_level) === secGrade ? 2 : 0) +
-          (String(b.strand || '').toUpperCase() === secStrand ? 2 : 0);
-        return scoreB - scoreA;
-      });
-      return compatible[0];
-    }
-    return matches[0];
+    if (matches.length === 1 || (!targetSection && !targetTermNum)) return matches[0];
+    // Prefer exact grade + strand + term match for the target section & term
+    const compatible = matches.filter((m) => validateSubjectForSection(m, targetSection, targetTerm).valid);
+    const poolToScore = compatible.length ? compatible : matches;
+    const secGrade = Number(targetSection?.grade_level || 0);
+    const secStrand = String(targetSection?.strand_code || targetSection?.strandCode || '').toUpperCase();
+    return [...poolToScore].sort((a, b) => {
+      const scoreA =
+        (secGrade && Number(a.grade_level) === secGrade ? 4 : 0) +
+        (secStrand && String(a.strand || '').toUpperCase() === secStrand ? 3 : 0) +
+        (targetTermNum && Number(a.quarter) === targetTermNum ? 3 : 0);
+      const scoreB =
+        (secGrade && Number(b.grade_level) === secGrade ? 4 : 0) +
+        (secStrand && String(b.strand || '').toUpperCase() === secStrand ? 3 : 0) +
+        (targetTermNum && Number(b.quarter) === targetTermNum ? 3 : 0);
+      return scoreB - scoreA;
+    })[0];
   }
 
   // 1. Exact code match (case-insensitive)
@@ -381,27 +415,39 @@ function resolveStrictSubjectFromCatalog(rawInput, catalogSubjects, targetSectio
     return { subject: pickBestCandidate(codeMatches), matchType: 'exact_code' };
   }
 
-  // 2. Exact name match (case-insensitive / alphanumeric)
+  // 2. Exact name, alias, and normalized name matches combined so grade/term-compatible
+  // variants (e.g., Grade 11 "P.E. and Health" vs Grade 12 "Physical Education and Health")
+  // are evaluated together and the exact Grade + Cluster + Term match always wins.
   const exactNameMatches = catalogSubjects.filter(
     (s) => String(s.name || '').trim().toLowerCase() === rawTrim.toLowerCase() || compactAlphaNum(s.name) === rawCompact
   );
-  if (exactNameMatches.length) {
-    return { subject: pickBestCandidate(exactNameMatches), matchType: 'exact_name' };
-  }
 
-  // 3. Explicit alias (only succeeds if that canonical subject actually exists in catalog)
-  if (EXPLICIT_ALIASES[rawCompact]) {
-    const aliasTarget = normalizeSubjectName(EXPLICIT_ALIASES[rawCompact]);
-    const aliasMatches = catalogSubjects.filter((s) => normalizeSubjectName(s.name) === aliasTarget);
-    if (aliasMatches.length) {
-      return { subject: pickBestCandidate(aliasMatches), matchType: 'alias' };
+  // Special handling for PE & Health when targeting Grade 12 2nd Term -> prefer PEH12_2 / Physical Education and Health 2
+  if (rawCompact === 'peandhealth' && Number(targetSection?.grade_level) === 12 && targetTermNum === 2) {
+    const pe2Matches = catalogSubjects.filter(
+      (s) => normalizeSubjectName(s.name) === normalizeSubjectName('Physical Education and Health 2') || compactAlphaNum(s.code) === 'peh122'
+    );
+    if (pe2Matches.length) {
+      return { subject: pickBestCandidate(pe2Matches), matchType: 'alias_grade_term' };
     }
   }
 
-  // 4. Exact normalized name match (handles '&' vs 'and', 'I/II' vs '1/2', 'PE' vs 'Physical Education')
+  let aliasMatches = [];
+  if (EXPLICIT_ALIASES[rawCompact]) {
+    const aliasTarget = normalizeSubjectName(EXPLICIT_ALIASES[rawCompact]);
+    aliasMatches = catalogSubjects.filter((s) => normalizeSubjectName(s.name) === aliasTarget);
+  }
+
   const normMatches = catalogSubjects.filter((s) => normalizeSubjectName(s.name) === rawNorm);
-  if (normMatches.length) {
-    return { subject: pickBestCandidate(normMatches), matchType: 'normalized' };
+
+  const combinedDirectMap = new Map();
+  for (const s of [...exactNameMatches, ...aliasMatches, ...normMatches]) {
+    combinedDirectMap.set(Number(s.id), s);
+  }
+  const combinedDirect = Array.from(combinedDirectMap.values());
+  if (combinedDirect.length) {
+    const matchType = exactNameMatches.length ? 'exact_name' : (aliasMatches.length ? 'alias' : 'normalized');
+    return { subject: pickBestCandidate(combinedDirect), matchType };
   }
 
   // 5. High-confidence typo tolerance (>= 0.90 similarity ONLY, preserving course numbers)
