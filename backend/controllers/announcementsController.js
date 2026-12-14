@@ -1,10 +1,18 @@
 const pool = require('../config/db');
 const { sendAnnouncementEmail, isDeliverableEmail } = require('../utils/mailer');
 const { notifyMany } = require('../utils/notifications');
-const { detectSuspensionIntent, syncAnnouncementSuspension, cleanupSuspensionAbsences } = require('../utils/holidayUtils');
+const { getManilaTime } = require('../utils/dateUtils');
+const {
+  ensureCalendarScheduleColumns,
+  detectScheduleModeIntent,
+  normalizeTimeHHMMSS,
+  formatTime12h,
+  syncAnnouncementSuspension,
+  cleanupSuspensionAbsences,
+} = require('../utils/holidayUtils');
 
-function classifyType(title, isSuspension = false) {
-  if (isSuspension) return 'event';
+function classifyType(title, scheduleMode = 'normal') {
+  if (scheduleMode && scheduleMode !== 'normal') return 'event';
   const lower = title.toLowerCase();
   if (lower.includes('exam') || lower.includes('science') || lower.includes('academic')) return 'academic';
   if (lower.includes('seminar') || lower.includes('workshop')) return 'seminar';
@@ -14,7 +22,8 @@ function classifyType(title, isSuspension = false) {
 /** GET /api/announcements — feed visible to the caller's role, most recent first */
 async function listAnnouncements(req, res) {
   try {
-    let query = `SELECT id, title, description, event_date, type, audience, is_suspension, created_by, created_at
+    await ensureCalendarScheduleColumns();
+    let query = `SELECT id, title, description, event_date, type, audience, is_suspension, schedule_mode, dismissal_time, created_by, created_at
                  FROM announcements `;
     const params = [];
     if (req.user.role !== 'admin') {
@@ -31,14 +40,16 @@ async function listAnnouncements(req, res) {
   }
 }
 
-/** POST /api/announcements  { title, description, eventDate, audience?, isSuspension? } — admin only */
+/** POST /api/announcements  { title, description, eventDate, audience?, isSuspension?, scheduleMode?, dismissalTime? } — admin only */
 async function createAnnouncement(req, res) {
-  const { title, description, eventDate, audience, isSuspension } = req.body;
+  const { title, description, eventDate, audience, isSuspension, scheduleMode, dismissalTime } = req.body;
   if (!title || !description || !eventDate) {
     return res.status(400).json({ success: false, message: 'Title, description, and date are required.' });
   }
 
   try {
+    await ensureCalendarScheduleColumns();
+
     // Prevent rapid duplicate clicks (within 30 seconds)
     const [recent] = await pool.query(
       `SELECT id FROM announcements 
@@ -51,36 +62,58 @@ async function createAnnouncement(req, res) {
       return res.json({ success: true, message: 'Announcement posted (duplicate submission prevented).' });
     }
 
-    // Determine if this is a class suspension / holiday
-    const isSuspensionDetected = isSuspension === true || (isSuspension !== false && detectSuspensionIntent(title, description));
-    const isSuspensionVal = isSuspensionDetected ? 1 : 0;
-    const type = classifyType(title, isSuspensionDetected);
+    // Resolve schedule impact mode: 'normal' | 'full_suspension' | 'half_day' | 'emergency_dismissal'
+    const validModes = new Set(['normal', 'full_suspension', 'half_day', 'emergency_dismissal']);
+    let resolvedMode = validModes.has(scheduleMode) ? scheduleMode : null;
+    if (!resolvedMode) {
+      if (isSuspension === true) resolvedMode = 'full_suspension';
+      else if (isSuspension === false) resolvedMode = 'normal';
+      else resolvedMode = detectScheduleModeIntent(title, description);
+    }
+
+    let cleanDismissalTime = null;
+    if (resolvedMode === 'half_day') {
+      cleanDismissalTime = normalizeTimeHHMMSS(dismissalTime) || '12:00:00';
+    } else if (resolvedMode === 'emergency_dismissal') {
+      cleanDismissalTime = normalizeTimeHHMMSS(dismissalTime) || getManilaTime();
+    }
+
+    const isSuspensionVal = (resolvedMode === 'full_suspension' || resolvedMode === 'emergency_dismissal') ? 1 : 0;
+    const type = classifyType(title, resolvedMode);
 
     const [insertResult] = await pool.query(
-      'INSERT INTO announcements (title, description, event_date, type, audience, is_suspension, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [title, description, eventDate, type, audience || 'all', isSuspensionVal, req.user.id]
+      'INSERT INTO announcements (title, description, event_date, type, audience, is_suspension, schedule_mode, dismissal_time, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [title, description, eventDate, type, audience || 'all', isSuspensionVal, resolvedMode, cleanDismissalTime, req.user.id]
     );
     const announcementId = insertResult.insertId;
 
-    // Synchronize with school calendar if it's a suspension
-    let suspensionNotice = null;
-    if (isSuspensionVal === 1) {
-      const syncResult = await syncAnnouncementSuspension({
+    // Synchronize with school calendar for any non-normal schedule mode
+    let scheduleNotice = null;
+    const dismissal12h = formatTime12h(cleanDismissalTime);
+    if (resolvedMode !== 'normal') {
+      await syncAnnouncementSuspension({
         announcementId,
         eventDate,
         title,
         description,
-        isSuspension: true,
+        scheduleMode: resolvedMode,
+        dismissalTime: cleanDismissalTime,
       });
 
-      // If suspension declared for today or a past date, clear false 'absent' marks immediately
-      const clearedCount = await cleanupSuspensionAbsences(eventDate);
-      suspensionNotice = clearedCount > 0
-        ? `Class suspension registered and ${clearedCount} automated 'absent' mark(s) cleared for ${eventDate}.`
-        : `Class suspension successfully registered for ${eventDate}.`;
+      if (resolvedMode === 'full_suspension') {
+        const clearedCount = await cleanupSuspensionAbsences(eventDate);
+        scheduleNotice = clearedCount > 0
+          ? `Full-day class suspension registered and ${clearedCount} automated 'absent' mark(s) cleared for ${eventDate}.`
+          : `Full-day class suspension registered for ${eventDate}.`;
+      } else if (resolvedMode === 'emergency_dismissal') {
+        const clearedCount = await cleanupSuspensionAbsences(eventDate);
+        scheduleNotice = `Emergency mid-day dismissal registered (effective ${dismissal12h}). New Time-Ins blocked; gate Time-Out remains open with instant parent notifications.${clearedCount > 0 ? ` Cleared ${clearedCount} automated 'absent' mark(s).` : ''}`;
+      } else if (resolvedMode === 'half_day') {
+        scheduleNotice = `Half-day schedule registered for ${eventDate} (official dismissal at ${dismissal12h}).`;
+      }
     }
 
-    // Dispatch offline announcement emails and in-app notifications
+    // Dispatch announcement emails and in-app notifications
     try {
       const [[setting]] = await pool.query(
         "SELECT setting_value FROM system_settings WHERE setting_key = 'notify_email'"
@@ -110,17 +143,29 @@ async function createAnnouncement(req, res) {
         }
       }
 
-      // Send In-App Notification to all target audience users
+      let notifTitle = `Announcement: ${title}`;
+      let emailTitle = title;
+      if (resolvedMode === 'full_suspension') {
+        notifTitle = `Class Suspension: ${title}`;
+        emailTitle = `[Class Suspension] ${title}`;
+      } else if (resolvedMode === 'half_day') {
+        notifTitle = `Half-Day Schedule (${dismissal12h} Dismissal): ${title}`;
+        emailTitle = `[Half-Day — ${dismissal12h} Dismissal] ${title}`;
+      } else if (resolvedMode === 'emergency_dismissal') {
+        notifTitle = `Emergency Early Dismissal (Effective ${dismissal12h}): ${title}`;
+        emailTitle = `[Emergency Early Dismissal — ${dismissal12h}] ${title}`;
+      }
+
       await notifyMany(targetUserIds, {
         type: 'announcement',
-        title: `Announcement: ${title}`,
-        message: description.length > 120 ? description.slice(0, 117) + '...' : description,
+        title: notifTitle,
+        message: description.length > 140 ? description.slice(137) + '...' : description,
         skipEmail: true,
       });
 
       if (emailEnabled && validEmails.size > 0) {
         await sendAnnouncementEmail(Array.from(validEmails), {
-          title,
+          title: emailTitle,
           description,
           eventDate,
           type,
@@ -133,8 +178,10 @@ async function createAnnouncement(req, res) {
 
     return res.json({ 
       success: true, 
-      message: suspensionNotice || 'Announcement posted.',
+      message: scheduleNotice || 'Announcement posted.',
       isSuspension: isSuspensionVal === 1,
+      scheduleMode: resolvedMode,
+      dismissalTime: cleanDismissalTime,
     });
   } catch (err) {
     console.error('createAnnouncement error:', err);

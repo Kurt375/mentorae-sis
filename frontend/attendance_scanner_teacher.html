@@ -38,8 +38,12 @@
         </header>
 
         <main
-            class="flex-grow-1 position-relative campus-backdrop-wrapper p-4 d-flex align-items-center justify-content-center">
+            class="flex-grow-1 position-relative campus-backdrop-wrapper p-4 d-flex flex-column align-items-center justify-content-center">
             <div class="container-fluid">
+                <div id="scannerDayModeBanner" class="alert d-none shadow-sm rounded-3 mb-3 py-2.5 px-3 mx-auto d-flex align-items-center gap-2" style="max-width: 920px;" role="alert">
+                    <i class="bi bi-info-circle-fill fs-5 flex-shrink-0" id="scannerDayModeIcon"></i>
+                    <div class="small" id="scannerDayModeText"></div>
+                </div>
                 <div class="row g-4 align-items-center justify-content-center">
 
                     <div class="col-12 col-md-6 d-flex justify-content-center justify-content-md-end">
@@ -115,7 +119,7 @@
     <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
     <script src="config.js"></script>
     <script src="session.js"></script>
-    <script src="attendance_scanner_teacher.js"></script>
+    <script src="attendance_scanner_teacher.js?v=20261214-01"></script>
 
     <!-- Audio elements for scan feedback. NOTE: You need to provide the actual sound files in a 'sounds' folder. -->
     <!-- Optional scan sound effects — add your own audio files here if desired -->

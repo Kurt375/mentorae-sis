@@ -340,6 +340,22 @@ async function sendAttendanceEmail(opts) {
       statusHeadline = 'Early Campus Departure';
       guidanceText = `The student checked out from campus prior to official dismissal (${formattedTime}).`;
       break;
+    case 'emergency_out':
+      badgeText = 'SAFE DISMISSAL (SUSPENSION)';
+      badgeBg = '#ecfdf5';
+      badgeColor = '#065f46';
+      badgeBorder = '#a7f3d0';
+      statusHeadline = 'Safe Campus Check-Out Confirmed';
+      guidanceText = `The student safely checked out of campus at ${formattedTime} following today's emergency class suspension.`;
+      break;
+    case 'half_day_out':
+      badgeText = 'HALF-DAY DISMISSAL';
+      badgeBg = '#eff6ff';
+      badgeColor = '#1e40af';
+      badgeBorder = '#bfdbfe';
+      statusHeadline = 'Half-Day Check-Out Confirmed';
+      guidanceText = `The student checked out at ${formattedTime} in accordance with today's official half-day dismissal schedule.`;
+      break;
     case 'checked_out':
     case 'attendance_out':
       badgeText = 'CHECKED OUT';

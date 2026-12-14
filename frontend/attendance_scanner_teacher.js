@@ -44,6 +44,37 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    // Fetch live Day Schedule Mode (Full-Day Suspension, Half-Day, or Emergency Mid-Day Dismissal)
+    (async function loadScannerDayStatus() {
+        const banner = document.getElementById('scannerDayModeBanner');
+        const icon = document.getElementById('scannerDayModeIcon');
+        const text = document.getElementById('scannerDayModeText');
+        if (!banner || !text) return;
+        try {
+            const data = await authedFetch('/api/attendance/day-status', token);
+            if (!data || !data.success || !data.dayStatus) return;
+            const ds = data.dayStatus;
+            if (ds.mode === 'full_suspension') {
+                banner.className = 'alert alert-danger shadow-sm rounded-3 mb-3 py-2.5 px-3 mx-auto d-flex align-items-center gap-2';
+                if (icon) icon.className = 'bi bi-calendar-x-fill fs-5 flex-shrink-0';
+                text.innerHTML = `<strong>School Closed Today:</strong> ${ds.reason || 'Class Suspension'}. Attendance scanning is disabled.`;
+                if (statusText) statusText.textContent = `School is closed today (${ds.reason || 'Class Suspension'}).`;
+                if (startBtn) {
+                    startBtn.disabled = true;
+                    startBtn.classList.add('opacity-50');
+                }
+            } else if (ds.mode === 'half_day') {
+                banner.className = 'alert alert-warning shadow-sm rounded-3 mb-3 py-2.5 px-3 mx-auto d-flex align-items-center gap-2';
+                if (icon) icon.className = 'bi bi-clock-history fs-5 flex-shrink-0';
+                text.innerHTML = `<strong>Half-Day Schedule Active:</strong> ${ds.title || 'Early Dismissal'} — Official Time-Out begins at <strong>${ds.dismissalTime12h || '12:00 PM'}</strong> (no false Early Leave flags at/after dismissal).`;
+            } else if (ds.mode === 'emergency_dismissal') {
+                banner.className = 'alert alert-danger shadow-sm rounded-3 mb-3 py-2.5 px-3 mx-auto d-flex align-items-center gap-2';
+                if (icon) icon.className = 'bi bi-exclamation-triangle-fill fs-5 flex-shrink-0';
+                text.innerHTML = `<strong>Emergency Mid-Day Dismissal (Time-Out Only):</strong> ${ds.title || 'Class Suspension'} (effective <strong>${ds.dismissalTime12h || 'Now'}</strong>). New Time-Ins are blocked; gate Time-Out scans auto-confirm and immediately notify parents.`;
+            }
+        } catch (_) {}
+    })();
+
     const canvasEl = document.createElement('canvas');
     const canvas = canvasEl.getContext('2d', { willReadFrequently: true });
 

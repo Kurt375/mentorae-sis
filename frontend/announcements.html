@@ -337,11 +337,27 @@
             for (const a of filteredAnnouncements) {
                 const div = document.createElement('div');
                 div.className = 'announce-card';
+                const mode = a.schedule_mode || (a.is_suspension ? 'full_suspension' : 'normal');
+                const fmt12 = (ts) => {
+                    if (!ts) return '';
+                    const [hh, mm] = String(ts).split(':');
+                    const h = parseInt(hh, 10);
+                    if (isNaN(h)) return '';
+                    return `${h % 12 || 12}:${String(parseInt(mm || '0', 10)).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
+                };
+                const t12 = fmt12(a.dismissal_time);
+                const modeBadge = mode === 'full_suspension'
+                    ? '<span class="badge bg-danger-subtle text-danger border border-danger-subtle micro-text fw-bold"><i class="bi bi-calendar-x-fill me-1"></i>No Classes / Suspension</span>'
+                    : mode === 'half_day'
+                    ? `<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle micro-text fw-bold"><i class="bi bi-clock-history me-1"></i>Half-Day${t12 ? ' • ' + t12 : ''}</span>`
+                    : mode === 'emergency_dismissal'
+                    ? `<span class="badge bg-danger text-white micro-text fw-bold"><i class="bi bi-exclamation-triangle-fill me-1"></i>Emergency Dismissal${t12 ? ' • ' + t12 : ''}</span>`
+                    : '';
                 div.innerHTML = `
                     <div class="d-flex justify-content-between align-items-start mb-2 flex-wrap gap-2">
                         <h5 class="fw-bold m-0 text-dark">${escapeHtml(a.title)}</h5>
                         <div class="d-flex align-items-center gap-1 flex-wrap">
-                            ${a.is_suspension ? '<span class="badge bg-danger-subtle text-danger border border-danger-subtle micro-text fw-bold"><i class="bi bi-calendar-x-fill me-1"></i>No Classes / Suspension</span>' : ''}
+                            ${modeBadge}
                             <span class="announce-type type-${a.type}">${escapeHtml(a.type)}</span>
                             <span class="badge bg-light text-secondary border micro-text">${a.audience === 'all' ? 'All Users' : (a.audience ? a.audience.charAt(0).toUpperCase() + a.audience.slice(1) : 'All Users')}</span>
                         </div>

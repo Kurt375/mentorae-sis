@@ -72,12 +72,34 @@
                             <textarea class="form-control custom-textarea" id="inputDesc" rows="2" placeholder="E.g., 1st Quarter Assessment Schedule" required></textarea>
                         </div>
                         <div class="col-12">
-                            <div class="form-check form-switch p-2.5 bg-light rounded-3 border d-flex align-items-center gap-2">
-                                <input class="form-check-input ms-1 mt-0 flex-shrink-0" type="checkbox" id="checkSuspension" role="switch">
-                                <label class="form-check-label text-dark fw-semibold small mb-0 cursor-pointer" for="checkSuspension">
-                                    <i class="bi bi-calendar-x-fill text-danger me-1"></i> Declare as No Classes / Class Suspension
-                                    <span class="text-muted fw-normal d-block d-sm-inline ms-sm-1">(Auto-suspends attendance tracking &amp; skips absent marks on this date)</span>
-                                </label>
+                            <div class="p-3 bg-light rounded-3 border">
+                                <div class="row g-2 align-items-end">
+                                    <div class="col-12 col-md-7">
+                                        <label for="selectScheduleMode" class="form-label text-dark fw-bold small mb-1">
+                                            <i class="bi bi-calendar2-check-fill text-success me-1"></i> Class Schedule &amp; Attendance Impact
+                                        </label>
+                                        <select class="form-select form-select-sm bg-white fw-semibold" id="selectScheduleMode">
+                                            <option value="normal" selected>Regular School Day (Normal Attendance — 3:30 PM Dismissal)</option>
+                                            <option value="full_suspension">Full-Day Class Suspension / No Classes</option>
+                                            <option value="half_day">Half-Day / Planned Early Dismissal</option>
+                                            <option value="emergency_dismissal">Mid-Day Emergency Suspension (Time-Out Only)</option>
+                                        </select>
+                                    </div>
+                                    <div class="col-12 col-md-5 d-none" id="dismissalTimeWrapper">
+                                        <label for="inputDismissalTime" class="form-label text-dark fw-bold small mb-1" id="labelDismissalTime">
+                                            <i class="bi bi-clock-fill text-warning me-1"></i> Official Dismissal Time
+                                        </label>
+                                        <div class="input-group input-group-sm">
+                                            <input type="time" class="form-control bg-white fw-semibold" id="inputDismissalTime" value="12:00">
+                                            <button type="button" class="btn btn-outline-secondary fw-semibold" id="btnDismissalNow" title="Set to current time">
+                                                Now
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="micro-text text-muted mt-2" id="scheduleImpactHint">
+                                    <i class="bi bi-info-circle me-1 text-primary"></i> Regular attendance tracking applies (Time-In by 7:00 AM, official Time-Out at 3:30 PM).
+                                </div>
                             </div>
                         </div>
                         <div class="col-12 d-flex justify-content-end">
@@ -154,6 +176,6 @@
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
     <script src="config.js"></script>
     <script src="session.js"></script>
-    <script src="announcement_admin.js"></script>
+    <script src="announcement_admin.js?v=20261214-01"></script>
 </body>
 </html>

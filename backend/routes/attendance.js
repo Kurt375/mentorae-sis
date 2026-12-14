@@ -3,6 +3,7 @@ const router = express.Router();
 const { requireAuth, requireRole } = require('../middleware/auth');
 const {
   getMyQrCode,
+  getTodayScheduleStatus,
   scanAttendance,
   verifyScannerKey,
   getSessionStatus,
@@ -87,6 +88,7 @@ router.get('/cron-7am', async (req, res) => {
 });
 
 router.get('/my-qr', requireAuth, requireRole('student'), getMyQrCode);
+router.get('/day-status', requireAuth, getTodayScheduleStatus);
 router.post('/scan', requireAuth, requireRole('teacher', 'admin', 'security'), scanAttendance);
 router.post('/verify-scanner-key', verifyScannerKey); // public — used before login
 router.get('/session-status', requireAuth, requireRole('teacher'), getSessionStatus);

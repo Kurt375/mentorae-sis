@@ -42,6 +42,32 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // Load live Day Schedule Mode Banner (Half-Day / Emergency Mid-Day Dismissal / Full Suspension)
+    (async function loadConfirmationDayStatus() {
+        const banner = document.getElementById('confirmationDayModeBanner');
+        const icon = document.getElementById('confirmationDayModeIcon');
+        const text = document.getElementById('confirmationDayModeText');
+        if (!banner || !text) return;
+        try {
+            const data = await authedFetch('/api/attendance/day-status', token);
+            if (!data || !data.success || !data.dayStatus) return;
+            const ds = data.dayStatus;
+            if (ds.mode === 'full_suspension') {
+                banner.className = 'alert alert-danger shadow-sm rounded-3 mb-3 py-2.5 px-3 d-flex align-items-center gap-2';
+                if (icon) icon.className = 'bi bi-calendar-x-fill fs-5 flex-shrink-0';
+                text.innerHTML = `<strong>No Classes Today:</strong> ${ds.reason || 'Class Suspension'}. Attendance confirmation is closed and automated absent marks have been cleared.`;
+            } else if (ds.mode === 'half_day') {
+                banner.className = 'alert alert-warning shadow-sm rounded-3 mb-3 py-2.5 px-3 d-flex align-items-center gap-2';
+                if (icon) icon.className = 'bi bi-clock-history fs-5 flex-shrink-0';
+                text.innerHTML = `<strong>Half-Day Schedule Active:</strong> ${ds.title || 'Early Dismissal'} — Official dismissal is at <strong>${ds.dismissalTime12h || '12:00 PM'}</strong>. Students checking out at or after ${ds.dismissalTime12h || '12:00 PM'} are marked normal Out.`;
+            } else if (ds.mode === 'emergency_dismissal') {
+                banner.className = 'alert alert-danger shadow-sm rounded-3 mb-3 py-2.5 px-3 d-flex align-items-center gap-2';
+                if (icon) icon.className = 'bi bi-exclamation-triangle-fill fs-5 flex-shrink-0';
+                text.innerHTML = `<strong>Emergency Mid-Day Suspension Active:</strong> ${ds.title || 'Class Suspension'} (effective <strong>${ds.dismissalTime12h || 'Now'}</strong>). New Time-Ins are disabled; gate Time-Out scans auto-confirm and immediately notify parents.`;
+            }
+        } catch (_) {}
+    })();
+
     let currentRoster = [];
     let currentlyRenderedRoster = [];
     const selectedStudentIds = new Set();

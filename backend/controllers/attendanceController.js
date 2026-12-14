@@ -132,6 +132,15 @@ async function scanAttendance(req, res) {
     const isFirstTimeIn = !existing[0] || (existing[0].status === 'absent' && !existing[0].scan_time);
 
     if (isFirstTimeIn) {
+      // Mid-day emergency suspension blocks NEW check-ins while keeping Time-Out open for students already inside campus
+      if (!holidayCheck.allowTimeIn) {
+        return res.status(403).json({
+          success: false,
+          isEmergencyDismissal: true,
+          message: `New Time-In scans are disabled (${holidayCheck.reason}). Students already inside campus may still scan Time-Out to leave safely.`,
+        });
+      }
+
       // First scan today = time in
       const status = timeToMinutes(scanTime) > timeToMinutes(lateCutoff) ? 'late' : 'present';
       if (existing[0]) {
@@ -162,21 +171,74 @@ async function scanAttendance(req, res) {
       });
     }
 
-    // Second scan today = time out
-    const timeOutStatus = timeToMinutes(scanTime) >= timeToMinutes(timeOutCutoff) ? 'out' : 'excused';
+    // Second scan today = time out (respects half-day / emergency dismissal cutoff override for today)
+    const effectiveTimeOutCutoff = holidayCheck.dismissalTime || timeOutCutoff;
+    const isEarlyOut = timeToMinutes(scanTime) < timeToMinutes(effectiveTimeOutCutoff);
+    const timeOutStatus = isEarlyOut ? 'excused' : 'out';
+
+    // During an active Mid-Day Emergency Dismissal, auto-confirm gate Time-Out & immediately notify parents for student safety
+    if (holidayCheck.autoConfirmTimeOut && !isEarlyOut) {
+      await pool.query(
+        'UPDATE attendance_logs SET time_out = ?, time_out_status = ?, confirmed_by = ?, confirmed_at = NOW() WHERE id = ?',
+        [scanTime, 'out', req.user?.id || null, existing[0].id]
+      );
+      await logActivity(student.id, `Safe dismissal check-out via QR scan (${holidayCheck.title || 'Class Suspension'}).`);
+
+      const parentIds = await getParentIdsForStudent(student.id);
+      if (parentIds.length > 0) {
+        await notifyMany(parentIds, {
+          type: 'attendance_out',
+          title: 'Safe Dismissal — Checked Out',
+          message: `Your child safely checked out of campus at ${scanTime} following today's class suspension (${holidayCheck.title || 'Emergency Dismissal'}).`,
+          relatedStudentId: student.id,
+        });
+      }
+      await notify({
+        recipientId: student.id,
+        type: 'attendance_out',
+        title: 'Safe Dismissal — Checked Out',
+        message: `Your check-out at ${scanTime} has been recorded following today's class suspension.`,
+        relatedStudentId: student.id,
+      });
+      try {
+        await sendAttendanceEmail({
+          studentId: student.id,
+          status: 'emergency_out',
+          date: scanDate,
+          time: scanTime,
+          isEarlyOut: false,
+          remarks: `Emergency Dismissal — ${holidayCheck.title || 'Class Suspension'}`,
+        });
+      } catch (e) {
+        console.error('Emergency dismissal email error:', e.message);
+      }
+
+      return res.json({
+        success: true,
+        message: `Safe dismissal check-out recorded & parents notified (${holidayCheck.title || 'Class Suspension'}).`,
+        scanType: 'out',
+        autoConfirmed: true,
+        student: { ...studentOut, status: 'out' },
+      });
+    }
+
     await pool.query('UPDATE attendance_logs SET time_out = ?, time_out_status = ? WHERE id = ?', [
       scanTime,
       timeOutStatus,
       existing[0].id,
     ]);
-    await logActivity(
-      student.id,
-      timeOutStatus === 'out' ? 'Checked out via QR scan.' : 'Checked out early via QR scan — flagged excused.'
-    );
+    const outActivityMsg =
+      timeOutStatus === 'out'
+        ? (holidayCheck.mode === 'half_day' ? `Checked out via QR scan (Half-Day Dismissal: ${holidayCheck.dismissalTime12h}).` : 'Checked out via QR scan.')
+        : 'Checked out early via QR scan — flagged excused.';
+    await logActivity(student.id, outActivityMsg);
 
     return res.json({
       success: true,
-      message: timeOutStatus === 'out' ? 'Checked out.' : 'Checked out early — flagged as excused.',
+      message:
+        timeOutStatus === 'out'
+          ? (holidayCheck.mode === 'half_day' ? `Checked out (Half-Day Dismissal — ${holidayCheck.dismissalTime12h}).` : 'Checked out.')
+          : 'Checked out early — flagged as excused.',
       scanType: 'out',
       student: { ...studentOut, status: timeOutStatus },
     });
@@ -477,7 +539,7 @@ async function getConfirmationRoster(req, res) {
     );
     const isFirstPeriodTeacher = Boolean(firstSched.length && firstSched[0].teacher_id === req.user.id);
 
-    return res.json({ success: true, roster, isAdvisory: isAdviser, isFirstPeriodTeacher, allTimeOutsConfirmed });
+    return res.json({ success: true, roster, isAdvisory: isAdviser, isFirstPeriodTeacher, allTimeOutsConfirmed, dayStatus: holidayCheck });
   } catch (err) {
     console.error('getConfirmationRoster error:', err);
     return res.status(500).json({ success: false, message: 'Could not load the attendance roster.' });
@@ -650,6 +712,7 @@ async function confirmAttendanceOut(req, res) {
     }
 
     const today = getManilaDate();
+    const dayStatus = await isHolidayOrSuspended(today);
     let confirmedCount = 0;
 
     for (const sId of ids) {
@@ -670,21 +733,29 @@ async function confirmAttendanceOut(req, res) {
 
       confirmedCount++;
       const isEarly = record.time_out_status === 'excused';
+      const isHalfDayNormalOut = !isEarly && dayStatus.mode === 'half_day';
+      const isEmergencyNormalOut = !isEarly && dayStatus.mode === 'emergency_dismissal';
       const [[studentRow]] = await pool.query(
         'SELECT first_name, last_name FROM users WHERE id = ?',
         [sId]
       );
       const studentName = studentRow ? `${studentRow.first_name} ${studentRow.last_name}`.trim() : 'Student';
 
+      const parentOutMsg = isEarly
+        ? 'Your child left campus early today (before dismissal), confirmed by their teacher.'
+        : isEmergencyNormalOut
+        ? `Your child safely checked out of campus (${record.time_out}) following today's class suspension, confirmed by their teacher.`
+        : isHalfDayNormalOut
+        ? `Your child checked out at ${record.time_out} for today's half-day dismissal (${dayStatus.dismissalTime12h}), confirmed by their teacher.`
+        : 'Your child has checked out for the day, confirmed by their teacher.';
+
       // 1. Notify Parent(s)
       const parentIds = await getParentIdsForStudent(sId);
       if (parentIds.length > 0) {
         await notifyMany(parentIds, {
           type: isEarly ? 'attendance_excused' : 'attendance_out',
-          title: 'Check-out confirmed',
-          message: isEarly
-            ? 'Your child left campus early today (before dismissal), confirmed by their teacher.'
-            : 'Your child has checked out for the day, confirmed by their teacher.',
+          title: isEmergencyNormalOut ? 'Safe Dismissal — Checked Out' : (isHalfDayNormalOut ? 'Half-Day Check-Out Confirmed' : 'Check-out confirmed'),
+          message: parentOutMsg,
           relatedStudentId: sId,
         });
       }
@@ -693,7 +764,7 @@ async function confirmAttendanceOut(req, res) {
       await notify({
         recipientId: sId,
         type: isEarly ? 'attendance_excused' : 'attendance_out',
-        title: 'Check-out confirmed',
+        title: isHalfDayNormalOut ? 'Half-Day Check-Out Confirmed' : 'Check-out confirmed',
         message: isEarly
           ? `Your early check-out (${record.time_out}) has been confirmed by your teacher.`
           : `Your check-out (${record.time_out}) has been confirmed by your teacher.`,
@@ -715,11 +786,18 @@ async function confirmAttendanceOut(req, res) {
       }
 
       // 4. Dispatch Email Notification to Student & Linked Parents
+      const emailStatus = isEarly
+        ? 'early_leave'
+        : isEmergencyNormalOut
+        ? 'emergency_out'
+        : isHalfDayNormalOut
+        ? 'half_day_out'
+        : 'checked_out';
       try {
         await sendAttendanceEmail({
           studentId: sId,
-          status: isEarly ? 'early_leave' : 'checked_out',
-          date: new Date().toISOString().slice(0, 10),
+          status: emailStatus,
+          date: today,
           time: record.time_out,
           isEarlyOut: isEarly,
           remarks: `Confirmed by Teacher ${formatUserFullName(req.user)}`,
@@ -763,6 +841,7 @@ async function finishSectionConfirmation(req, res) {
     }
 
     const today = getManilaDate();
+    const dayStatus = await isHolidayOrSuspended(today);
 
     // 1. Confirm any pending unconfirmed time-out scans for students in this section today
     const [pendingOuts] = await pool.query(
@@ -781,6 +860,8 @@ async function finishSectionConfirmation(req, res) {
       await logActivity(record.student_id, `Time-out scan (${record.time_out_status}) confirmed upon finishing attendance.`);
 
       const isEarly = record.time_out_status === 'excused';
+      const isHalfDayNormalOut = !isEarly && dayStatus.mode === 'half_day';
+      const isEmergencyNormalOut = !isEarly && dayStatus.mode === 'emergency_dismissal';
       const [[studentRow]] = await pool.query(
         'SELECT first_name, last_name FROM users WHERE id = ?',
         [record.student_id]
@@ -792,9 +873,13 @@ async function finishSectionConfirmation(req, res) {
       if (parentIds.length > 0) {
         await notifyMany(parentIds, {
           type: isEarly ? 'attendance_excused' : 'attendance_out',
-          title: 'Check-out confirmed',
+          title: isEmergencyNormalOut ? 'Safe Dismissal — Checked Out' : (isHalfDayNormalOut ? 'Half-Day Check-Out Confirmed' : 'Check-out confirmed'),
           message: isEarly
             ? 'Your child left campus early today (before dismissal), confirmed by their teacher.'
+            : isEmergencyNormalOut
+            ? `Your child safely checked out of campus (${record.time_out}) following today's class suspension, confirmed by their teacher.`
+            : isHalfDayNormalOut
+            ? `Your child checked out at ${record.time_out} for today's half-day dismissal (${dayStatus.dismissalTime12h}), confirmed by their teacher.`
             : 'Your child has checked out for the day, confirmed by their teacher.',
           relatedStudentId: record.student_id,
         });
@@ -804,7 +889,7 @@ async function finishSectionConfirmation(req, res) {
       await notify({
         recipientId: record.student_id,
         type: isEarly ? 'attendance_excused' : 'attendance_out',
-        title: 'Check-out confirmed',
+        title: isHalfDayNormalOut ? 'Half-Day Check-Out Confirmed' : 'Check-out confirmed',
         message: isEarly
           ? `Your early check-out (${record.time_out}) has been confirmed by your teacher.`
           : `Your check-out (${record.time_out}) has been confirmed by your teacher.`,
@@ -826,11 +911,18 @@ async function finishSectionConfirmation(req, res) {
       }
 
       // 4. Dispatch Email Notification to Student & Linked Parents
+      const emailStatus = isEarly
+        ? 'early_leave'
+        : isEmergencyNormalOut
+        ? 'emergency_out'
+        : isHalfDayNormalOut
+        ? 'half_day_out'
+        : 'checked_out';
       try {
         await sendAttendanceEmail({
           studentId: record.student_id,
-          status: isEarly ? 'early_leave' : 'checked_out',
-          date: new Date().toISOString().slice(0, 10),
+          status: emailStatus,
+          date: today,
           time: record.time_out,
           isEarlyOut: isEarly,
           remarks: `Confirmed by Teacher ${formatUserFullName(req.user)}`,
@@ -840,17 +932,19 @@ async function finishSectionConfirmation(req, res) {
       }
     }
 
-    // 2. Ensure all students in this section have a record for today (default absent if not scanned)
-    const [students] = await pool.query(
-      `SELECT id FROM users WHERE section_id = ? AND role = 'student'`,
-      [sectionId]
-    );
-    for (const s of students) {
-      await pool.query(
-        `INSERT IGNORE INTO attendance_logs (student_id, scanned_by, overridden_by, status, scan_date)
-         VALUES (?, ?, ?, 'absent', ?)`,
-        [s.id, req.user.id, req.user.id, today]
+    // 2. Ensure all students in this section have a record for today (skip absent generation during emergency/full suspension)
+    if (!dayStatus.isNoClass && dayStatus.mode !== 'emergency_dismissal') {
+      const [students] = await pool.query(
+        `SELECT id FROM users WHERE section_id = ? AND role = 'student'`,
+        [sectionId]
       );
+      for (const s of students) {
+        await pool.query(
+          `INSERT IGNORE INTO attendance_logs (student_id, scanned_by, overridden_by, status, scan_date)
+           VALUES (?, ?, ?, 'absent', ?)`,
+          [s.id, req.user.id, req.user.id, today]
+        );
+      }
     }
 
     return res.json({
@@ -1650,8 +1744,48 @@ async function getTeacherPendingSummary(req, res) {
   }
 }
 
+/**
+ * GET /api/attendance/day-status — returns today's live school schedule mode
+ * (normal, full_suspension, half_day, emergency_dismissal) for Scanner & Confirmation banners.
+ */
+async function getTodayScheduleStatus(req, res) {
+  try {
+    const todayDate = getManilaDate();
+    const todayDay = getManilaDayOfWeek();
+    const isWeekend = todayDay === 'Saturday' || todayDay === 'Sunday';
+    const settings = await getAttendanceSettings();
+    const dayStatus = isWeekend
+      ? {
+          mode: 'weekend',
+          isNoClass: true,
+          allowTimeIn: false,
+          allowTimeOut: false,
+          autoConfirmTimeOut: false,
+          dismissalTime: null,
+          dismissalTime12h: null,
+          reason: `Weekend (${todayDay})`,
+          type: 'weekend',
+          title: todayDay,
+        }
+      : await isHolidayOrSuspended(todayDate);
+
+    return res.json({
+      success: true,
+      date: todayDate,
+      dayOfWeek: todayDay,
+      isWeekend,
+      effectiveTimeOutCutoff: dayStatus.dismissalTime || settings.timeOutCutoff,
+      dayStatus,
+    });
+  } catch (err) {
+    console.error('getTodayScheduleStatus error:', err);
+    return res.status(500).json({ success: false, message: 'Could not load today schedule status.' });
+  }
+}
+
 module.exports = {
   getMyQrCode,
+  getTodayScheduleStatus,
   scanAttendance,
   verifyScannerKey,
   getSessionStatus,

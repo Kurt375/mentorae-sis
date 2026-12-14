@@ -51,6 +51,32 @@ document.addEventListener('DOMContentLoaded', () => {
         seminar: 'bg-warning-subtle text-warning',
     };
 
+    function formatTime12hClient(timeStr) {
+        if (!timeStr) return '';
+        const parts = String(timeStr).split(':');
+        const h = parseInt(parts[0], 10);
+        const m = parseInt(parts[1] || '0', 10);
+        if (isNaN(h)) return String(timeStr);
+        const ampm = h >= 12 ? 'PM' : 'AM';
+        const h12 = h % 12 || 12;
+        return `${h12}:${String(m).padStart(2, '0')} ${ampm}`;
+    }
+
+    function renderScheduleModeBadge(a) {
+        const mode = a.schedule_mode || (a.is_suspension ? 'full_suspension' : 'normal');
+        const t12 = formatTime12hClient(a.dismissal_time);
+        if (mode === 'full_suspension') {
+            return '<span class="badge bg-danger-subtle text-danger border border-danger-subtle micro-text fw-bold"><i class="bi bi-calendar-x-fill me-1"></i>No Classes / Suspension</span>';
+        }
+        if (mode === 'half_day') {
+            return `<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle micro-text fw-bold"><i class="bi bi-clock-history me-1"></i>Half-Day${t12 ? ' • ' + t12 : ''}</span>`;
+        }
+        if (mode === 'emergency_dismissal') {
+            return `<span class="badge bg-danger text-white micro-text fw-bold"><i class="bi bi-exclamation-triangle-fill me-1"></i>Emergency Dismissal${t12 ? ' • ' + t12 : ''}</span>`;
+        }
+        return '';
+    }
+
     function formatDate(dateStr) {
         const d = new Date(dateStr + 'T00:00:00');
         return d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
@@ -243,7 +269,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
                             <h5 class="fw-bold m-0 text-dark">${escapeHtml(a.title)}</h5>
                             <div class="d-flex align-items-center gap-1 flex-wrap">
-                                ${a.is_suspension ? '<span class="badge bg-danger-subtle text-danger border border-danger-subtle micro-text fw-bold"><i class="bi bi-calendar-x-fill me-1"></i>No Classes / Suspension</span>' : ''}
+                                ${renderScheduleModeBadge(a)}
                                 <span class="badge ${typeClass[a.type] || 'bg-primary-subtle text-primary'}">${escapeHtml(a.type)}</span>
                                 <span class="badge bg-light text-secondary border micro-text">${a.audience === 'all' ? 'All Users' : (a.audience ? a.audience.charAt(0).toUpperCase() + a.audience.slice(1) : 'All Users')}</span>
                             </div>
@@ -332,25 +358,89 @@ document.addEventListener('DOMContentLoaded', () => {
         btnAnnouncementResetFilters.addEventListener('click', resetAnnouncementFilters);
     }
 
-    // Auto-detect suspension keywords in Announcement compose form
+    // Schedule Impact Selector & Smart Keyword Auto-Detection
     const formTitleInput = document.getElementById('inputEvent');
     const formDescInput = document.getElementById('inputDesc');
-    const formSuspensionToggle = document.getElementById('checkSuspension');
+    const selectScheduleMode = document.getElementById('selectScheduleMode');
+    const dismissalTimeWrapper = document.getElementById('dismissalTimeWrapper');
+    const inputDismissalTime = document.getElementById('inputDismissalTime');
+    const labelDismissalTime = document.getElementById('labelDismissalTime');
+    const btnDismissalNow = document.getElementById('btnDismissalNow');
+    const scheduleImpactHint = document.getElementById('scheduleImpactHint');
+
+    const EMERGENCY_REGEX = /\b(emergency\s+dismissal|immediate\s+dismissal|afternoon\s+class(es)?\s+(are\s+)?(suspended|cancel(led|ed))|mid[- ]?day\s+(suspension|dismissal|cancel)|class(es)?\s+(are\s+)?(suspended|cancel(led|ed))\s+(effective|starting|at|as\s+of))\b/i;
+    const HALF_DAY_REGEX = /\b(half[- ]?day|early\s+dismissal|morning\s+class(es)?\s+only|shortened\s+(schedule|period|class))\b/i;
     const SUSPENSION_REGEX = /\b(no\s+class(es)?|class(es)?\s+(are\s+)?suspended|class(es)?\s+suspension|suspension\s+of\s+class(es)?|suspend(ed)?\s+class(es)?|walang\s+pasok|school\s+closed|holiday|typhoon|signal\s+no|extreme\s+heat|heat\s+index|emergency\s+suspension)\b/i;
 
-    function checkAndAutoToggleSuspension() {
-        if (!formSuspensionToggle || formSuspensionToggle.dataset.userOverridden === 'true') return;
-        const text = `${formTitleInput ? formTitleInput.value : ''} ${formDescInput ? formDescInput.value : ''}`;
-        formSuspensionToggle.checked = SUSPENSION_REGEX.test(text);
+    function getCurrentHHMM() {
+        const now = new Date();
+        return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     }
 
-    if (formTitleInput) formTitleInput.addEventListener('input', checkAndAutoToggleSuspension);
-    if (formDescInput) formDescInput.addEventListener('input', checkAndAutoToggleSuspension);
-    if (formSuspensionToggle) {
-        formSuspensionToggle.addEventListener('change', () => {
-            formSuspensionToggle.dataset.userOverridden = 'true';
+    function updateScheduleModeUI(applyDefaultTime = false) {
+        if (!selectScheduleMode) return;
+        const mode = selectScheduleMode.value || 'normal';
+        const needsTime = mode === 'half_day' || mode === 'emergency_dismissal';
+        if (dismissalTimeWrapper) {
+            dismissalTimeWrapper.classList.toggle('d-none', !needsTime);
+        }
+        if (applyDefaultTime && inputDismissalTime) {
+            if (mode === 'half_day') inputDismissalTime.value = '12:00';
+            else if (mode === 'emergency_dismissal') inputDismissalTime.value = getCurrentHHMM();
+        }
+        if (labelDismissalTime) {
+            labelDismissalTime.innerHTML = mode === 'emergency_dismissal'
+                ? '<i class="bi bi-exclamation-triangle-fill text-danger me-1"></i> Effective Dismissal Time'
+                : '<i class="bi bi-clock-fill text-warning me-1"></i> Official Dismissal Time';
+        }
+        const t12 = formatTime12hClient(inputDismissalTime ? inputDismissalTime.value : '12:00') || '12:00 PM';
+        if (scheduleImpactHint) {
+            if (mode === 'full_suspension') {
+                scheduleImpactHint.innerHTML = '<i class="bi bi-calendar-x-fill text-danger me-1"></i> <strong>Full-Day Suspension:</strong> Blocks Time-In scanning all day, skips 7:00 AM absent job, and clears automated absent marks for this date.';
+            } else if (mode === 'half_day') {
+                scheduleImpactHint.innerHTML = `<i class="bi bi-clock-history text-warning me-1"></i> <strong>Half-Day Schedule:</strong> Morning Time-In works normally. Official Time-Out begins at <strong>${t12}</strong> (no false Early Leave alerts at/after ${t12}).`;
+            } else if (mode === 'emergency_dismissal') {
+                scheduleImpactHint.innerHTML = `<i class="bi bi-shield-exclamation text-danger me-1"></i> <strong>Mid-Day Emergency Suspension:</strong> Blocks new Time-Ins, keeps gate Time-Out open (auto-confirming &amp; notifying parents immediately at/after <strong>${t12}</strong>), and clears automated absent marks.`;
+            } else {
+                scheduleImpactHint.innerHTML = '<i class="bi bi-info-circle me-1 text-primary"></i> Regular attendance tracking applies (Time-In by 7:00 AM, official Time-Out at 3:30 PM).';
+            }
+        }
+    }
+
+    function checkAndAutoDetectScheduleMode() {
+        if (!selectScheduleMode || selectScheduleMode.dataset.userOverridden === 'true') return;
+        const text = `${formTitleInput ? formTitleInput.value : ''} ${formDescInput ? formDescInput.value : ''}`;
+        let detected = 'normal';
+        if (EMERGENCY_REGEX.test(text)) detected = 'emergency_dismissal';
+        else if (HALF_DAY_REGEX.test(text)) detected = 'half_day';
+        else if (SUSPENSION_REGEX.test(text)) detected = 'full_suspension';
+
+        if (selectScheduleMode.value !== detected) {
+            selectScheduleMode.value = detected;
+            updateScheduleModeUI(true);
+        }
+    }
+
+    if (formTitleInput) formTitleInput.addEventListener('input', checkAndAutoDetectScheduleMode);
+    if (formDescInput) formDescInput.addEventListener('input', checkAndAutoDetectScheduleMode);
+    if (selectScheduleMode) {
+        selectScheduleMode.addEventListener('change', () => {
+            selectScheduleMode.dataset.userOverridden = 'true';
+            updateScheduleModeUI(true);
         });
     }
+    if (inputDismissalTime) {
+        inputDismissalTime.addEventListener('change', () => updateScheduleModeUI(false));
+    }
+    if (btnDismissalNow) {
+        btnDismissalNow.addEventListener('click', () => {
+            if (inputDismissalTime) {
+                inputDismissalTime.value = getCurrentHHMM();
+                updateScheduleModeUI(false);
+            }
+        });
+    }
+    updateScheduleModeUI(false);
 
     let isPostingAnnouncement = false;
     announcementForm.addEventListener('submit', async (e) => {
@@ -360,12 +450,15 @@ document.addEventListener('DOMContentLoaded', () => {
         const titleEl = document.getElementById('inputEvent');
         const dateEl = document.getElementById('inputDate');
         const descEl = document.getElementById('inputDesc');
-        const checkSuspension = document.getElementById('checkSuspension');
         const title = titleEl ? titleEl.value.trim() : '';
         const eventDate = dateEl ? dateEl.value : '';
         const description = descEl ? descEl.value.trim() : '';
         const audience = document.getElementById('inputAudience') ? document.getElementById('inputAudience').value : 'all';
-        const isSuspension = checkSuspension ? checkSuspension.checked : false;
+        const scheduleMode = selectScheduleMode ? selectScheduleMode.value : 'normal';
+        const dismissalTime = (scheduleMode === 'half_day' || scheduleMode === 'emergency_dismissal') && inputDismissalTime
+            ? inputDismissalTime.value
+            : null;
+        const isSuspension = scheduleMode === 'full_suspension' || scheduleMode === 'emergency_dismissal';
 
         if (titleEl) clearInlineWarning(titleEl);
         if (dateEl) clearInlineWarning(dateEl);
@@ -403,7 +496,7 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             const data = await authedFetch('/api/announcements', token, {
                 method: 'POST',
-                body: JSON.stringify({ title, eventDate, description, audience, isSuspension }),
+                body: JSON.stringify({ title, eventDate, description, audience, isSuspension, scheduleMode, dismissalTime }),
             });
 
             if (!data.success) {
@@ -411,6 +504,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
             announcementForm.reset();
+            if (selectScheduleMode) {
+                selectScheduleMode.value = 'normal';
+                delete selectScheduleMode.dataset.userOverridden;
+            }
+            updateScheduleModeUI(false);
             creationFormWrapper.classList.add('d-none');
             loadAnnouncements();
         } catch (err) {
